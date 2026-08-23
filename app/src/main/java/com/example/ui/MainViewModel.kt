@@ -1,0 +1,651 @@
+package com.example.ui
+
+import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.local.AppDatabase
+import com.example.data.repository.NotificationRepository
+import com.example.data.repository.PreferencesRepository
+import com.example.data.repository.ThemeMode
+import com.example.domain.engine.NotificationProcessor
+import com.example.domain.model.AppPolicy
+import com.example.domain.model.CaptureGap
+import com.example.domain.model.ChatPolicy
+import com.example.domain.model.NotificationItem
+import com.example.domain.model.NotificationType
+import com.example.domain.model.RecorderHealth
+import com.example.domain.model.RecordingPolicy
+import com.example.service.NotificationRecorderService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.util.Calendar
+
+enum class DateFilter(val label: String) {
+    ALL("All Time"),
+    TODAY("Today"),
+    YESTERDAY("Yesterday"),
+    LAST_7_DAYS("Last 7 Days")
+}
+
+data class TimelineUiState(
+    val notifications: List<NotificationItem> = emptyList(),
+    val searchQuery: String = "",
+    val selectedType: NotificationType? = null,
+    val selectedDateFilter: DateFilter = DateFilter.ALL,
+    val selectedPackage: String? = null,
+    val isSortNewestFirst: Boolean = true,
+    val selectedIds: Set<Long> = emptySet(),
+    val isMultiSelectMode: Boolean = false,
+    val totalCount: Int = 0
+)
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val context: Context = application.applicationContext
+    private val database = AppDatabase.getInstance(context)
+    val repository = NotificationRepository(database)
+    val preferencesRepository = PreferencesRepository(context)
+
+    val notificationProcessor = NotificationProcessor(
+        context = context,
+        notificationDao = database.notificationDao(),
+        policyDao = database.policyDao(),
+        preferencesRepository = preferencesRepository
+    )
+
+    // Setup & Health State
+    private val _hasNotificationAccess = MutableStateFlow(false)
+    val hasNotificationAccess: StateFlow<Boolean> = _hasNotificationAccess.asStateFlow()
+
+    private val _isBatteryOptimizationExempt = MutableStateFlow(false)
+    val isBatteryOptimizationExempt: StateFlow<Boolean> = _isBatteryOptimizationExempt.asStateFlow()
+
+    val isServiceConnected: StateFlow<Boolean> = NotificationRecorderService.isServiceConnected
+
+    val themeMode: StateFlow<ThemeMode> = preferencesRepository.themeModeFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ThemeMode.LIGHT)
+
+    val defaultPolicy: StateFlow<RecordingPolicy> = preferencesRepository.defaultPolicyFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), RecordingPolicy.TEMPORARY)
+
+    val favoriteApps: StateFlow<Set<String>> = preferencesRepository.favoriteAppsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    val defaultRetentionHours: StateFlow<Long> = preferencesRepository.defaultRetentionHoursFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 168L)
+
+    val isSetupCompleted: StateFlow<Boolean> = preferencesRepository.isSetupCompletedFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    val allAppPolicies: StateFlow<List<AppPolicy>> = repository.allAppPolicies
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allChatPolicies: StateFlow<List<ChatPolicy>> = repository.allChatPolicies
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allGaps: StateFlow<List<CaptureGap>> = repository.allGaps
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val gapCount: StateFlow<Int> = repository.gapCount
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    val recordedPackages: StateFlow<List<String>> = repository.recordedPackages
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val latestNotification: StateFlow<NotificationItem?> = repository.latestNotification
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    // Timeline Filter State
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _selectedType = MutableStateFlow<NotificationType?>(null)
+    val selectedType: StateFlow<NotificationType?> = _selectedType.asStateFlow()
+
+    private val _selectedDateFilter = MutableStateFlow(DateFilter.ALL)
+    val selectedDateFilter: StateFlow<DateFilter> = _selectedDateFilter.asStateFlow()
+
+    private val _selectedPackage = MutableStateFlow<String?>(null)
+    val selectedPackage: StateFlow<String?> = _selectedPackage.asStateFlow()
+
+    private val _isSortNewestFirst = MutableStateFlow(true)
+    val isSortNewestFirst: StateFlow<Boolean> = _isSortNewestFirst.asStateFlow()
+
+    private val _selectedIds = MutableStateFlow<Set<Long>>(emptySet())
+    val selectedIds: StateFlow<Set<Long>> = _selectedIds.asStateFlow()
+
+    private val _isMultiSelectMode = MutableStateFlow(false)
+    val isMultiSelectMode: StateFlow<Boolean> = _isMultiSelectMode.asStateFlow()
+
+    // Filtered Notifications Stream
+    val timelineState: StateFlow<TimelineUiState> = combine(
+        _searchQuery.flatMapLatest { query -> repository.searchNotifications(query) },
+        _searchQuery,
+        _selectedType,
+        _selectedDateFilter,
+        _selectedPackage,
+        _isSortNewestFirst,
+        _selectedIds,
+        _isMultiSelectMode
+    ) { params ->
+        @Suppress("UNCHECKED_CAST")
+        val rawList = params[0] as List<NotificationItem>
+        val query = params[1] as String
+        val type = params[2] as NotificationType?
+        val dateFilter = params[3] as DateFilter
+        val pkg = params[4] as String?
+        val newestFirst = params[5] as Boolean
+        val selected = params[6] as Set<Long>
+        val multiSelect = params[7] as Boolean
+
+        val now = System.currentTimeMillis()
+        val calendar = Calendar.getInstance()
+        calendar.set(Calendar.HOUR_OF_DAY, 0)
+        calendar.set(Calendar.MINUTE, 0)
+        calendar.set(Calendar.SECOND, 0)
+        calendar.set(Calendar.MILLISECOND, 0)
+        val todayStart = calendar.timeInMillis
+        val yesterdayStart = todayStart - 86400000L
+        val last7DaysStart = todayStart - (6 * 86400000L)
+
+        val filtered = rawList.filter { item ->
+            val matchesType = type == null || item.type == type
+            val matchesPkg = pkg == null || item.packageName == pkg
+            val matchesDate = when (dateFilter) {
+                DateFilter.ALL -> true
+                DateFilter.TODAY -> item.timestamp >= todayStart
+                DateFilter.YESTERDAY -> item.timestamp in yesterdayStart until todayStart
+                DateFilter.LAST_7_DAYS -> item.timestamp >= last7DaysStart
+            }
+            matchesType && matchesPkg && matchesDate
+        }.let { list ->
+            if (newestFirst) list.sortedByDescending { it.timestamp }
+            else list.sortedBy { it.timestamp }
+        }
+
+        TimelineUiState(
+            notifications = filtered,
+            searchQuery = query,
+            selectedType = type,
+            selectedDateFilter = dateFilter,
+            selectedPackage = pkg,
+            isSortNewestFirst = newestFirst,
+            selectedIds = selected,
+            isMultiSelectMode = multiSelect,
+            totalCount = rawList.size
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), TimelineUiState())
+
+    val healthState: StateFlow<RecorderHealth> = combine(
+        isServiceConnected,
+        _hasNotificationAccess,
+        _isBatteryOptimizationExempt,
+        latestNotification,
+        gapCount,
+        allGaps
+    ) { params ->
+        val connected = params[0] as Boolean
+        val access = params[1] as Boolean
+        val battery = params[2] as Boolean
+        val latest = params[3] as NotificationItem?
+        val gapsCount = params[4] as Int
+        @Suppress("UNCHECKED_CAST")
+        val gapsList = params[5] as List<CaptureGap>
+        val ready = access && battery
+        RecorderHealth(
+            isConnected = connected,
+            hasNotificationAccess = access,
+            isBatteryOptimizationExempt = battery,
+            lastNotificationTime = latest?.timestamp,
+            possibleGapsCount = gapsCount,
+            recentGaps = gapsList.take(10),
+            isReady = ready
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), RecorderHealth())
+
+    init {
+        refreshPermissionStates()
+        // Clean expired records and auto-seed sample chats if database is fresh
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.cleanExpired()
+            if (repository.getNotificationCount() == 0) {
+                loadDemoData()
+            }
+        }
+    }
+
+    fun refreshPermissionStates() {
+        _hasNotificationAccess.value = NotificationRecorderService.isNotificationAccessGranted(context)
+        _isBatteryOptimizationExempt.value = checkBatteryOptimizationExemption(context)
+    }
+
+    private fun checkBatteryOptimizationExemption(ctx: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val powerManager = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            powerManager?.isIgnoringBatteryOptimizations(ctx.packageName) ?: false
+        } else {
+            true
+        }
+    }
+
+    // Filter Actions
+    fun setSearchQuery(query: String) {
+        _searchQuery.value = query
+    }
+
+    fun setSelectedType(type: NotificationType?) {
+        _selectedType.value = type
+    }
+
+    fun setSelectedDateFilter(filter: DateFilter) {
+        _selectedDateFilter.value = filter
+    }
+
+    fun setSelectedPackage(pkg: String?) {
+        _selectedPackage.value = pkg
+    }
+
+    fun toggleSortOrder() {
+        _isSortNewestFirst.value = !_isSortNewestFirst.value
+    }
+
+    // Multi-select Actions
+    fun toggleMultiSelectMode() {
+        val newMode = !_isMultiSelectMode.value
+        _isMultiSelectMode.value = newMode
+        if (!newMode) {
+            _selectedIds.value = emptySet()
+        }
+    }
+
+    fun toggleSelection(id: Long) {
+        val current = _selectedIds.value.toMutableSet()
+        if (current.contains(id)) {
+            current.remove(id)
+        } else {
+            current.add(id)
+        }
+        _selectedIds.value = current
+        if (current.isEmpty() && _isMultiSelectMode.value) {
+            // Keep in multi-select mode if explicitly opened
+        }
+    }
+
+    fun selectAll(ids: List<Long>) {
+        _selectedIds.value = ids.toSet()
+        _isMultiSelectMode.value = true
+    }
+
+    fun clearSelection() {
+        _selectedIds.value = emptySet()
+        _isMultiSelectMode.value = false
+    }
+
+    // Deletion Actions
+    fun deleteNotification(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.deleteById(id)
+        }
+    }
+
+    fun deleteNotifications(ids: List<Long>) {
+        if (ids.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.deleteByIds(ids)
+        }
+    }
+
+    fun deleteSelectedNotifications() {
+        val ids = _selectedIds.value.toList()
+        if (ids.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.deleteByIds(ids)
+            clearSelection()
+        }
+    }
+
+    fun deleteByPackage(packageName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.deleteByPackage(packageName)
+            if (_selectedPackage.value == packageName) {
+                _selectedPackage.value = null
+            }
+        }
+    }
+
+    fun deleteByConversation(packageName: String, conversationId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.deleteByConversation(packageName, conversationId)
+        }
+    }
+
+    fun clearAllHistory() {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.deleteAll()
+            clearSelection()
+        }
+    }
+
+    fun cleanExpiredNow(onComplete: (Int) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val count = repository.cleanExpired()
+            onComplete(count)
+        }
+    }
+
+    // Policy Configuration
+    fun setAppPolicy(packageName: String, appName: String, policy: RecordingPolicy, retentionHours: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.setAppPolicy(packageName, appName, policy, retentionHours)
+        }
+    }
+
+    fun deleteAppPolicy(packageName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.deleteAppPolicy(packageName)
+        }
+    }
+
+    fun setChatPolicy(packageName: String, conversationId: String, conversationName: String, policy: RecordingPolicy, retentionHours: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.setChatPolicy(packageName, conversationId, conversationName, policy, retentionHours)
+        }
+    }
+
+    fun deleteChatPolicy(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.deleteChatPolicy(id)
+        }
+    }
+
+    fun setDefaultPolicy(policy: RecordingPolicy) {
+        viewModelScope.launch(Dispatchers.IO) {
+            preferencesRepository.setDefaultPolicy(policy)
+        }
+    }
+
+    fun setDefaultRetentionHours(hours: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            preferencesRepository.setDefaultRetentionHours(hours)
+        }
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch(Dispatchers.IO) {
+            preferencesRepository.setThemeMode(mode)
+        }
+    }
+
+    fun completeSetup() {
+        viewModelScope.launch(Dispatchers.IO) {
+            preferencesRepository.setSetupCompleted(true)
+        }
+    }
+
+    fun clearCaptureGaps() {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.clearGaps()
+        }
+    }
+
+    fun toggleFavoriteApp(packageName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            preferencesRepository.toggleFavoriteApp(packageName)
+        }
+    }
+
+    fun setFavoriteApp(packageName: String, isFavorite: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            preferencesRepository.setFavoriteApp(packageName, isFavorite)
+        }
+    }
+
+    /**
+     * Load realistic demo/dummy notifications & chat threads to demonstrate
+     * WhatsApp deleted messages recovery, Telegram groups, nested chats inside apps,
+     * long notifications, and clickable URLs.
+     */
+    fun loadDemoData() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            val min = 60 * 1000L
+
+            // 1. Mark WhatsApp and Telegram as favorites by default for demo
+            preferencesRepository.setFavoriteApp("com.whatsapp", true)
+            preferencesRepository.setFavoriteApp("org.telegram.messenger", true)
+
+            // 2. WhatsApp - Sarah Connor (Includes recovered deleted message demo & URLs)
+            val waSarahMessages = listOf(
+                Pair(now - 55 * min, "Hey! Are you still joining us for dinner tonight? 🍕 Check out the venue menu: https://bellabistro.example.com/menu"),
+                Pair(now - 48 * min, "We booked a table for 8:00 PM here: https://maps.google.com/?q=Bella+Italia+Bistro+Downtown"),
+                Pair(now - 38 * min, "Actually don't tell Mark yet, we bought him the gift! 🤫"), // Original message recorded
+                Pair(now - 37 * min, "This message was deleted"), // Deleted notification
+                Pair(now - 25 * min, "See you there! Let me know when you leave.")
+            )
+            waSarahMessages.forEachIndexed { idx, (ts, text) ->
+                val parsed = NotificationProcessor.ParsedNotification(
+                    packageName = "com.whatsapp",
+                    appName = "WhatsApp",
+                    notificationKey = "wa_sarah_${idx}_$ts",
+                    timestamp = ts,
+                    title = "Sarah Connor",
+                    text = text,
+                    sender = "Sarah Connor",
+                    conversationId = "wa_sarah_connor",
+                    conversationName = "Sarah Connor",
+                    isOngoing = false
+                )
+                notificationProcessor.processNotification(parsed)
+            }
+
+            // 3. WhatsApp - Weekend Trip Group
+            val waGroupMessages = listOf(
+                Triple("Alex", now - 140 * min, "Who is bringing the camping gear for the hike? 🏕️ Campsite details: https://recreation.gov/camping/sites/84210"),
+                Triple("Emma", now - 120 * min, "I packed the tent, sleeping bags, and portable stove. Weather forecast looks sunny: https://weather.com/forecast/mountain-valley"),
+                Triple("Alex", now - 95 * min, "Awesome! I'll bring the coolers and water packs."),
+                Triple("David", now - 80 * min, "I will pick up the groceries on Friday morning.")
+            )
+            waGroupMessages.forEachIndexed { idx, (sender, ts, text) ->
+                val parsed = NotificationProcessor.ParsedNotification(
+                    packageName = "com.whatsapp",
+                    appName = "WhatsApp",
+                    notificationKey = "wa_group_${idx}_$ts",
+                    timestamp = ts,
+                    title = "Weekend Trip Group",
+                    text = text,
+                    sender = sender,
+                    conversationId = "wa_trip_group",
+                    conversationName = "Weekend Trip Group",
+                    isOngoing = false
+                )
+                notificationProcessor.processNotification(parsed)
+            }
+
+            // 4. WhatsApp - Tech Support
+            val waTechMessages = listOf(
+                Pair(now - 220 * min, "Hello! Your support ticket #TK-84920 has been updated. Please verify your identity at https://account.security.example.com/verify?id=84920"),
+                Pair(now - 210 * min, "Your cloud backup sync was completed successfully.")
+            )
+            waTechMessages.forEachIndexed { idx, (ts, text) ->
+                val parsed = NotificationProcessor.ParsedNotification(
+                    packageName = "com.whatsapp",
+                    appName = "WhatsApp",
+                    notificationKey = "wa_tech_${idx}_$ts",
+                    timestamp = ts,
+                    title = "Tech Support",
+                    text = text,
+                    sender = "Tech Support",
+                    conversationId = "wa_tech_support",
+                    conversationName = "Tech Support",
+                    isOngoing = false
+                )
+                notificationProcessor.processNotification(parsed)
+            }
+
+            // 5. Telegram - Dev Team 🚀
+            val tgMessages = listOf(
+                Triple("Alex Dev", now - 180 * min, "🚀 Production release v2.4.0 deployed successfully. Changelog available at https://github.com/android/architecture-samples/releases/tag/v2.4.0"),
+                Triple("Bot", now - 175 * min, "Database migration finished in 312ms. Check metrics at https://grafana.internal.infra.net/d/prod-metrics"),
+                Triple("Alex Dev", now - 150 * min, "All health probes returning 200 OK ✅ Read the Jetpack Compose docs at https://developer.android.com/jetpack/compose")
+            )
+            tgMessages.forEachIndexed { idx, (sender, ts, text) ->
+                val parsed = NotificationProcessor.ParsedNotification(
+                    packageName = "org.telegram.messenger",
+                    appName = "Telegram",
+                    notificationKey = "tg_dev_${idx}_$ts",
+                    timestamp = ts,
+                    title = "Dev Team 🚀",
+                    text = text,
+                    sender = sender,
+                    conversationId = "tg_dev_team",
+                    conversationName = "Dev Team 🚀",
+                    isOngoing = false
+                )
+                notificationProcessor.processNotification(parsed)
+            }
+
+            // 6. Telegram - Alex Dev (Direct chat)
+            val tgDirectMessages = listOf(
+                Pair(now - 90 * min, "Hey, can you review my pull request when you get a chance? https://github.com/kotlin/jetpack-compose/pull/1482"),
+                Pair(now - 70 * min, "Thanks! Let's sync on Google Meet tomorrow: https://meet.google.com/abc-defg-hij")
+            )
+            tgDirectMessages.forEachIndexed { idx, (ts, text) ->
+                val parsed = NotificationProcessor.ParsedNotification(
+                    packageName = "org.telegram.messenger",
+                    appName = "Telegram",
+                    notificationKey = "tg_direct_${idx}_$ts",
+                    timestamp = ts,
+                    title = "Alex Dev",
+                    text = text,
+                    sender = "Alex Dev",
+                    conversationId = "tg_alex_dev",
+                    conversationName = "Alex Dev",
+                    isOngoing = false
+                )
+                notificationProcessor.processNotification(parsed)
+            }
+
+            // 7. Instagram - Direct Message & Community
+            val igParsed = NotificationProcessor.ParsedNotification(
+                packageName = "com.instagram.android",
+                appName = "Instagram",
+                notificationKey = "ig_dm_${now - 200 * min}",
+                timestamp = now - 200 * min,
+                title = "sophie_art",
+                text = "Sent you a post: Check out this new digital illustration ✨ View it at https://instagram.com/p/DF2918a",
+                sender = "sophie_art",
+                conversationId = "ig_sophie",
+                conversationName = "sophie_art",
+                isOngoing = false
+            )
+            notificationProcessor.processNotification(igParsed)
+
+            // 8. Google Messages - Bank OTP & Delivery Package (Long Message with links)
+            val smsParsed = NotificationProcessor.ParsedNotification(
+                packageName = "com.google.android.apps.messaging",
+                appName = "Messages",
+                notificationKey = "sms_bank_${now - 300 * min}",
+                timestamp = now - 300 * min,
+                title = "BankOfAmerica",
+                text = "Your one-time verification code is 591032. Valid for 10 minutes. For fraud protection visit https://bankofamerica.com/security",
+                sender = "BankOfAmerica",
+                conversationId = "sms_bank_boa",
+                conversationName = "BankOfAmerica",
+                isOngoing = false
+            )
+            notificationProcessor.processNotification(smsParsed)
+
+            val dhlParsed = NotificationProcessor.ParsedNotification(
+                packageName = "com.google.android.apps.messaging",
+                appName = "Messages",
+                notificationKey = "sms_dhl_${now - 260 * min}",
+                timestamp = now - 260 * min,
+                title = "DHL Express Delivery",
+                text = "Your shipment #DHL-9482103 is scheduled for delivery today between 2:00 PM - 5:00 PM. Requires signature. Live GPS driver tracking: https://dhl.com/track/9482103 or manage delivery preferences at https://delivery.dhl.com/manage",
+                sender = "DHL Express",
+                conversationId = "sms_dhl",
+                conversationName = "DHL Express",
+                isOngoing = false
+            )
+            notificationProcessor.processNotification(dhlParsed)
+
+            // 9. Long Detailed Notification (Flight Confirmation & Itinerary)
+            val flightLongText = """
+                CONFIRMED: Flight UA 842 from San Francisco (SFO) to New York (JFK).
+                Departure: Tomorrow at 08:30 AM (Terminal 3, Gate G92).
+                Arrival: Tomorrow at 04:55 PM (Terminal 4).
+                Passenger: John Doe (Seat 14A - Window).
+                Baggage: 1 Carry-on included, 1 Checked bag confirmed.
+                Check-in online & view boarding pass: https://united.com/checkin/CONF8912
+                Airport terminal map & live transit: https://flysfo.com/maps/terminal-3
+                Need flight support? Visit https://united.com/help or call 1-800-UNITED-1.
+            """.trimIndent()
+
+            val flightParsed = NotificationProcessor.ParsedNotification(
+                packageName = "com.united.mobile.android",
+                appName = "United Airlines",
+                notificationKey = "flight_ua842_${now - 360 * min}",
+                timestamp = now - 360 * min,
+                title = "Flight UA842 Boarding Pass Ready",
+                text = flightLongText,
+                sender = "United Airlines",
+                conversationId = null,
+                conversationName = null,
+                isOngoing = false
+            )
+            notificationProcessor.processNotification(flightParsed)
+
+            // 10. System Alert
+            val sysParsed = NotificationProcessor.ParsedNotification(
+                packageName = "android",
+                appName = "Android System",
+                notificationKey = "sys_update_${now - 400 * min}",
+                timestamp = now - 400 * min,
+                title = "System update ready",
+                text = "Security patch August 2026 installed. See what's new at https://source.android.com/security/bulletin/2026-08-01. Restart your device to apply changes.",
+                sender = null,
+                conversationId = null,
+                conversationName = null,
+                isOngoing = false
+            )
+            notificationProcessor.processNotification(sysParsed)
+        }
+    }
+
+    // Sample / Test notification recording helper
+    fun injectSampleNotification(title: String, text: String, appName: String = "Test Messenger", pkg: String = "com.sample.chat", isMessaging: Boolean = true) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val parsed = NotificationProcessor.ParsedNotification(
+                packageName = pkg,
+                appName = appName,
+                notificationKey = "${pkg}_sample_${System.currentTimeMillis()}",
+                timestamp = System.currentTimeMillis(),
+                title = title,
+                text = text,
+                sender = if (isMessaging) "Alice" else null,
+                conversationId = if (isMessaging) "chat_general" else null,
+                conversationName = if (isMessaging) "General Discussion" else null,
+                isOngoing = false
+            )
+            notificationProcessor.processNotification(parsed)
+        }
+    }
+
+    // Export format generators
+    fun getExportText(items: List<NotificationItem>): String = repository.exportAsText(items)
+    fun getExportCsv(items: List<NotificationItem>): String = repository.exportAsCsv(items)
+    fun getExportJson(items: List<NotificationItem>): String = repository.exportAsJson(items)
+}

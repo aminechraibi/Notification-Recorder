@@ -1,0 +1,6 @@
+{
+  "name": "Notification Recorder",
+  "description": "Lightweight, private Android notification recorder with reliable background capture, strong deduplication, low battery usage, and local Room storage.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
