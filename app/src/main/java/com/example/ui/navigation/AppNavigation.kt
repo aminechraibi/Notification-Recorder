@@ -78,6 +78,7 @@ fun AppNavigation(
 
     var isExplicitlyInSetup by rememberSaveable { mutableStateOf(false) }
     var selectedNavIndex by rememberSaveable { mutableIntStateOf(0) }
+    var isAppsDetailOpen by rememberSaveable { mutableStateOf(false) }
 
     val navItems = listOf(
         NavItem.Timeline,
@@ -87,6 +88,7 @@ fun AppNavigation(
     )
 
     val shouldShowSetup = (!isSetupCompleted || !hasNotificationAccess) || isExplicitlyInSetup
+    val showMainTopBar = !(selectedNavIndex == 1 && isAppsDetailOpen)
 
     if (shouldShowSetup) {
         SetupScreen(
@@ -101,68 +103,65 @@ fun AppNavigation(
                 .fillMaxSize()
                 .testTag("main_app_scaffold"),
             topBar = {
-                TopAppBar(
-                    title = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.primaryContainer),
-                                contentAlignment = Alignment.Center
-                            ) {
+                if (showMainTopBar) {
+                    TopAppBar(
+                        title = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
                                 Box(
                                     modifier = Modifier
-                                        .size(18.dp)
-                                        .border(2.dp, MaterialTheme.colorScheme.primary, CircleShape),
+                                        .size(36.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(MaterialTheme.colorScheme.primaryContainer),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(5.dp)
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.primary)
+                                            .size(18.dp)
+                                            .border(2.dp, MaterialTheme.colorScheme.primary, CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(5.dp)
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.primary)
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = androidx.compose.ui.res.stringResource(com.example.R.string.app_name),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(if (isServiceConnected) SuccessGreen else MaterialTheme.colorScheme.error)
+                                        )
+                                    }
+                                    Text(
+                                        text = "${navItems[selectedNavIndex].title} • ${if (isServiceConnected) "Active" else "Connecting..."}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontSize = 11.sp,
+                                        maxLines = 1
                                     )
                                 }
                             }
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = "Recal",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = "• ${navItems[selectedNavIndex].title}",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Normal,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(if (isServiceConnected) SuccessGreen else MaterialTheme.colorScheme.error)
-                                    )
-                                }
-                                Text(
-                                    text = if (isServiceConnected) "Private Local Recorder • Active" else "Connecting Recorder Service...",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontSize = 11.sp
-                                )
-                            }
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        titleContentColor = MaterialTheme.colorScheme.onSurface
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            titleContentColor = MaterialTheme.colorScheme.onSurface
+                        )
                     )
-                )
+                }
             },
             bottomBar = {
                 NavigationBar(
@@ -180,7 +179,10 @@ fun AppNavigation(
                         val isSelected = selectedNavIndex == index
                         NavigationBarItem(
                             selected = isSelected,
-                            onClick = { selectedNavIndex = index },
+                            onClick = {
+                                if (index != 1) isAppsDetailOpen = false
+                                selectedNavIndex = index
+                            },
                             icon = {
                                 Icon(
                                     imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
@@ -216,7 +218,10 @@ fun AppNavigation(
             ) {
                 when (selectedNavIndex) {
                     0 -> TimelineScreen(viewModel = viewModel)
-                    1 -> AppsScreen(viewModel = viewModel)
+                    1 -> AppsScreen(
+                        viewModel = viewModel,
+                        onDetailScreenChanged = { isAppsDetailOpen = it }
+                    )
                     2 -> HealthScreen(viewModel = viewModel)
                     3 -> SettingsScreen(
                         viewModel = viewModel,

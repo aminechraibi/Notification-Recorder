@@ -9,7 +9,13 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import android.content.pm.PackageManager
+import com.example.data.backup.BackupManager
+import com.example.data.backup.BackupPayload
+import com.example.data.backup.BackupValidationResult
 import com.example.data.local.AppDatabase
+import com.example.data.logging.DiagnosticLogEntry
+import com.example.data.logging.DiagnosticsLogger
 import com.example.data.repository.NotificationRepository
 import com.example.data.repository.PreferencesRepository
 import com.example.data.repository.ThemeMode
@@ -17,11 +23,15 @@ import com.example.domain.engine.NotificationProcessor
 import com.example.domain.model.AppPolicy
 import com.example.domain.model.CaptureGap
 import com.example.domain.model.ChatPolicy
+import com.example.domain.model.ExclusionMatchType
+import com.example.domain.model.ExclusionRule
 import com.example.domain.model.NotificationItem
 import com.example.domain.model.NotificationType
 import com.example.domain.model.RecorderHealth
 import com.example.domain.model.RecordingPolicy
 import com.example.service.NotificationRecorderService
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -46,6 +56,8 @@ data class TimelineUiState(
     val selectedType: NotificationType? = null,
     val selectedDateFilter: DateFilter = DateFilter.ALL,
     val selectedPackage: String? = null,
+    val selectedSender: String? = null,
+    val availableSenders: List<String> = emptyList(),
     val isSortNewestFirst: Boolean = true,
     val selectedIds: Set<Long> = emptySet(),
     val isMultiSelectMode: Boolean = false,
@@ -58,13 +70,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val database = AppDatabase.getInstance(context)
     val repository = NotificationRepository(database)
     val preferencesRepository = PreferencesRepository(context)
+    val diagnosticsLogger: DiagnosticsLogger = DiagnosticsLogger.getInstance(context)
 
     val notificationProcessor = NotificationProcessor(
         context = context,
         notificationDao = database.notificationDao(),
         policyDao = database.policyDao(),
+        exclusionRuleDao = database.exclusionRuleDao(),
         preferencesRepository = preferencesRepository
     )
+
+    val appDisplayName: String by lazy {
+        try {
+            val appInfo = context.applicationInfo
+            context.packageManager.getApplicationLabel(appInfo).toString()
+        } catch (_: Exception) {
+            context.getString(com.example.R.string.app_name)
+        }
+    }
+
+    val appVersionName: String by lazy {
+        try {
+            val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageInfo(
+                    context.packageName,
+                    PackageManager.PackageInfoFlags.of(0)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo(context.packageName, 0)
+            }
+            pkgInfo.versionName ?: "unknown"
+        } catch (_: Exception) {
+            "unknown"
+        }
+    }
 
     // Setup & Health State
     private val _hasNotificationAccess = MutableStateFlow(false)
@@ -96,6 +136,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val allChatPolicies: StateFlow<List<ChatPolicy>> = repository.allChatPolicies
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val allExclusionRules: StateFlow<List<ExclusionRule>> = repository.allExclusionRules
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _diagnosticEntries = MutableStateFlow<List<DiagnosticLogEntry>>(emptyList())
+    val diagnosticEntries: StateFlow<List<DiagnosticLogEntry>> = _diagnosticEntries.asStateFlow()
+
+    private val _diagnosticSizeBytes = MutableStateFlow(0L)
+    val diagnosticSizeBytes: StateFlow<Long> = _diagnosticSizeBytes.asStateFlow()
+
     val allGaps: StateFlow<List<CaptureGap>> = repository.allGaps
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -121,6 +170,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedPackage = MutableStateFlow<String?>(null)
     val selectedPackage: StateFlow<String?> = _selectedPackage.asStateFlow()
 
+    private val _selectedSender = MutableStateFlow<String?>(null)
+    val selectedSender: StateFlow<String?> = _selectedSender.asStateFlow()
+
     private val _isSortNewestFirst = MutableStateFlow(true)
     val isSortNewestFirst: StateFlow<Boolean> = _isSortNewestFirst.asStateFlow()
 
@@ -137,6 +189,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _selectedType,
         _selectedDateFilter,
         _selectedPackage,
+        _selectedSender,
         _isSortNewestFirst,
         _selectedIds,
         _isMultiSelectMode
@@ -147,11 +200,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val type = params[2] as NotificationType?
         val dateFilter = params[3] as DateFilter
         val pkg = params[4] as String?
-        val newestFirst = params[5] as Boolean
-        val selected = params[6] as Set<Long>
-        val multiSelect = params[7] as Boolean
+        val sender = params[5] as String?
+        val newestFirst = params[6] as Boolean
+        val selected = params[7] as Set<Long>
+        val multiSelect = params[8] as Boolean
 
-        val now = System.currentTimeMillis()
         val calendar = Calendar.getInstance()
         calendar.set(Calendar.HOUR_OF_DAY, 0)
         calendar.set(Calendar.MINUTE, 0)
@@ -161,16 +214,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val yesterdayStart = todayStart - 86400000L
         val last7DaysStart = todayStart - (6 * 86400000L)
 
+        val senders = rawList.mapNotNull { it.sender?.takeIf { s -> s.isNotBlank() } }.distinct().sorted()
+
         val filtered = rawList.filter { item ->
             val matchesType = type == null || item.type == type
             val matchesPkg = pkg == null || item.packageName == pkg
+            val matchesSender = sender == null || item.sender.equals(sender, ignoreCase = true)
             val matchesDate = when (dateFilter) {
                 DateFilter.ALL -> true
                 DateFilter.TODAY -> item.timestamp >= todayStart
                 DateFilter.YESTERDAY -> item.timestamp in yesterdayStart until todayStart
                 DateFilter.LAST_7_DAYS -> item.timestamp >= last7DaysStart
             }
-            matchesType && matchesPkg && matchesDate
+            matchesType && matchesPkg && matchesSender && matchesDate
         }.let { list ->
             if (newestFirst) list.sortedByDescending { it.timestamp }
             else list.sortedBy { it.timestamp }
@@ -182,6 +238,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             selectedType = type,
             selectedDateFilter = dateFilter,
             selectedPackage = pkg,
+            selectedSender = sender,
+            availableSenders = senders,
             isSortNewestFirst = newestFirst,
             selectedIds = selected,
             isMultiSelectMode = multiSelect,
@@ -256,6 +314,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setSelectedPackage(pkg: String?) {
         _selectedPackage.value = pkg
+    }
+
+    fun setSelectedSender(sender: String?) {
+        _selectedSender.value = sender
     }
 
     fun toggleSortOrder() {
@@ -648,4 +710,134 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun getExportText(items: List<NotificationItem>): String = repository.exportAsText(items)
     fun getExportCsv(items: List<NotificationItem>): String = repository.exportAsCsv(items)
     fun getExportJson(items: List<NotificationItem>): String = repository.exportAsJson(items)
+
+    // Quick per-app recording disable/enable
+    fun disableRecordingForApp(packageName: String, appName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val hours = preferencesRepository.defaultRetentionHoursFlow.first()
+            repository.setAppPolicy(packageName, appName, RecordingPolicy.IGNORE, hours)
+        }
+    }
+
+    // Exclusion Rules Management
+    fun addExclusionRule(
+        pattern: String,
+        matchType: ExclusionMatchType,
+        packageName: String? = null,
+        description: String = ""
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.addExclusionRule(pattern, matchType, packageName, description, isEnabled = true)
+        }
+    }
+
+    fun toggleExclusionRule(id: Long, enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.setExclusionRuleEnabled(id, enabled)
+        }
+    }
+
+    fun deleteExclusionRule(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.deleteExclusionRule(id)
+        }
+    }
+
+    // Diagnostics Management
+    fun refreshDiagnostics() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _diagnosticEntries.value = diagnosticsLogger.getEntries()
+            _diagnosticSizeBytes.value = diagnosticsLogger.getLogSizeBytes()
+        }
+    }
+
+    fun getDiagnosticsReport(): String {
+        return diagnosticsLogger.buildFormattedReport(appDisplayName)
+    }
+
+    fun clearDiagnostics() {
+        viewModelScope.launch(Dispatchers.IO) {
+            diagnosticsLogger.clearLogs()
+            _diagnosticEntries.value = emptyList()
+            _diagnosticSizeBytes.value = 0L
+        }
+    }
+
+    // SAF JSON Backup & Restore (excludes credentials & diagnostics)
+    suspend fun buildBackupJson(): String = withContext(Dispatchers.IO) {
+        val payload = BackupPayload(
+            themeMode = preferencesRepository.themeModeFlow.first(),
+            defaultPolicy = preferencesRepository.defaultPolicyFlow.first(),
+            defaultRetentionHours = preferencesRepository.defaultRetentionHoursFlow.first(),
+            favoriteApps = preferencesRepository.favoriteAppsFlow.first(),
+            notifications = repository.getAllNotificationsOnce(),
+            appPolicies = repository.getAllAppPoliciesOnce(),
+            chatPolicies = repository.getAllChatPoliciesOnce(),
+            exclusionRules = repository.getAllExclusionRulesOnce()
+        )
+        BackupManager.exportToJson(payload)
+    }
+
+    fun restoreFromBackupJson(rawJson: String, onResult: (success: Boolean, message: String) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            when (val result = BackupManager.parseAndValidate(rawJson)) {
+                is BackupValidationResult.Invalid -> {
+                    diagnosticsLogger.logWarn("BackupRestore", result.reason)
+                    refreshDiagnostics()
+                    withContext(Dispatchers.Main) {
+                        onResult(false, result.reason)
+                    }
+                }
+                is BackupValidationResult.Valid -> {
+                    try {
+                        val payload = result.payload
+                        preferencesRepository.setThemeMode(payload.themeMode)
+                        preferencesRepository.setDefaultPolicy(payload.defaultPolicy)
+                        preferencesRepository.setDefaultRetentionHours(payload.defaultRetentionHours)
+                        preferencesRepository.replaceFavoriteApps(payload.favoriteApps)
+                        payload.appPolicies.forEach { policy ->
+                            repository.setAppPolicy(policy.packageName, policy.appName, policy.policy, policy.retentionDurationHours)
+                        }
+                        payload.chatPolicies.forEach { policy ->
+                            repository.setChatPolicy(
+                                policy.packageName,
+                                policy.conversationId,
+                                policy.conversationName,
+                                policy.policy,
+                                policy.retentionDurationHours
+                            )
+                        }
+                        val existingRules = repository.getAllExclusionRulesOnce()
+                            .map { "${it.matchType.name}|${it.pattern.lowercase()}|${it.packageName.orEmpty().lowercase()}" }
+                            .toSet()
+                        payload.exclusionRules.forEach { rule ->
+                            val key = "${rule.matchType.name}|${rule.pattern.lowercase()}|${rule.packageName.orEmpty().lowercase()}"
+                            if (!existingRules.contains(key)) {
+                                repository.addExclusionRule(
+                                    pattern = rule.pattern,
+                                    matchType = rule.matchType,
+                                    packageName = rule.packageName,
+                                    description = rule.description,
+                                    isEnabled = rule.isEnabled
+                                )
+                            }
+                        }
+                        val addedCount = repository.insertNotificationsIfMissing(payload.notifications)
+                        withContext(Dispatchers.Main) {
+                            onResult(
+                                true,
+                                "Restored $addedCount notifications, ${payload.appPolicies.size} app policies, and ${payload.exclusionRules.size} rules."
+                            )
+                        }
+                    } catch (e: Exception) {
+                        diagnosticsLogger.logError("BackupRestore", "Failed restoring validated backup", e)
+                        refreshDiagnostics()
+                        withContext(Dispatchers.Main) {
+                            onResult(false, "Restore failed: ${e.localizedMessage ?: "unexpected error"}")
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

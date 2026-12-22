@@ -1,15 +1,17 @@
 package com.example.domain.engine
 
 import android.app.Notification
+import android.app.Person
 import android.content.Context
-import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.service.notification.StatusBarNotification
+import com.example.data.local.dao.ExclusionRuleDao
 import com.example.data.local.dao.NotificationDao
 import com.example.data.local.dao.PolicyDao
 import com.example.data.local.entity.NotificationEntity
 import com.example.data.repository.PreferencesRepository
+import com.example.domain.model.ExclusionRule
 import com.example.domain.model.NotificationItem
 import com.example.domain.model.NotificationType
 import com.example.domain.model.RecordingPolicy
@@ -17,15 +19,23 @@ import kotlinx.coroutines.flow.first
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.regex.Pattern
 
 class NotificationProcessor(
     private val context: Context,
     private val notificationDao: NotificationDao,
     private val policyDao: PolicyDao,
+    private val exclusionRuleDao: ExclusionRuleDao,
     private val preferencesRepository: PreferencesRepository,
     val deduplicationEngine: DeduplicationEngine = DeduplicationEngine(),
     val progressTracker: ProgressTracker = ProgressTracker()
 ) {
+
+    data class ExtractedMessage(
+        val text: String,
+        val sender: String? = null,
+        val timestamp: Long? = null
+    )
 
     data class ParsedNotification(
         val packageName: String,
@@ -38,24 +48,80 @@ class NotificationProcessor(
         val conversationId: String? = null,
         val conversationName: String? = null,
         val isOngoing: Boolean = false,
+        val isGroupSummary: Boolean = false,
         val progress: Int = 0,
         val progressMax: Int = 0,
         val isIndeterminate: Boolean = false,
-        val rawMessages: List<String> = emptyList()
+        val rawMessages: List<String> = emptyList(),
+        val structuredMessages: List<ExtractedMessage> = emptyList()
     )
 
+    companion object {
+        // Common group summary / placeholder patterns emitted by WhatsApp, Telegram, Gmail, etc.
+        private val SUMMARY_PATTERNS = listOf(
+            Pattern.compile("^\\d+\\s+new\\s+messages?\\b.*", Pattern.CASE_INSENSITIVE),
+            Pattern.compile("^\\d+\\s+messages?\\s+(from|in|across)\\s+\\d+\\s+(chats?|conversations?|groups?).*", Pattern.CASE_INSENSITIVE),
+            Pattern.compile("^\\d+\\s+unread\\s+messages?\\b.*", Pattern.CASE_INSENSITIVE),
+            Pattern.compile("^checking\\s+for\\s+(new\\s+)?messages?\\.{0,3}$", Pattern.CASE_INSENSITIVE),
+            Pattern.compile("^syncing\\s+messages?\\.{0,3}$", Pattern.CASE_INSENSITIVE),
+            Pattern.compile("^waiting\\s+for\\s+this\\s+message.*", Pattern.CASE_INSENSITIVE),
+            Pattern.compile("^\\d+\\s+notifications?$", Pattern.CASE_INSENSITIVE),
+            Pattern.compile("^you\\s+have\\s+\\d+\\s+new\\s+messages?\\.?$", Pattern.CASE_INSENSITIVE),
+            Pattern.compile("^running\\s+in\\s+the\\s+background\\.?$", Pattern.CASE_INSENSITIVE),
+            Pattern.compile("^.+\\s+is\\s+running\\.?$", Pattern.CASE_INSENSITIVE)
+        )
+
+        fun isSummaryText(text: String, title: String, appName: String): Boolean {
+            val trimmedText = text.trim()
+            val trimmedTitle = title.trim()
+            if (trimmedText.isEmpty()) return false
+            if (SUMMARY_PATTERNS.any { it.matcher(trimmedText).matches() }) {
+                return true
+            }
+            // Redundant app-name-only summary like title="WhatsApp", text="2 messages from 2 chats"
+            if (trimmedTitle.equals(appName, ignoreCase = true) &&
+                trimmedText.matches(Regex("^\\d+\\s+messages?\\b.*", RegexOption.IGNORE_CASE))
+            ) {
+                return true
+            }
+            return false
+        }
+
+        /**
+         * Strips redundant leading app-name prefixes (e.g. "WhatsApp: Alice" -> "Alice")
+         * and avoids repeating the app name as sender when a real sender exists.
+         */
+        fun cleanSenderOrTitle(raw: String?, appName: String): String? {
+            if (raw.isNullOrBlank()) return null
+            var cleaned = raw.trim()
+            val prefixColon = "$appName:"
+            val prefixDash = "$appName -"
+            if (cleaned.startsWith(prefixColon, ignoreCase = true)) {
+                cleaned = cleaned.substring(prefixColon.length).trim()
+            } else if (cleaned.startsWith(prefixDash, ignoreCase = true)) {
+                cleaned = cleaned.substring(prefixDash.length).trim()
+            }
+            if (cleaned.equals(appName, ignoreCase = true)) {
+                return null
+            }
+            return cleaned.takeIf { it.isNotBlank() }
+        }
+    }
+
     /**
-     * Parse a live StatusBarNotification into standard fields
+     * Parse a live StatusBarNotification into clean structured fields,
+     * preferring MessagingStyle extras for accurate sender, conversation, and per-message timestamps.
      */
+    @Suppress("DEPRECATION")
     fun parseStatusBarNotification(sbn: StatusBarNotification): ParsedNotification {
         val packageName = sbn.packageName ?: "unknown"
         val notification = sbn.notification
         val extras = notification?.extras ?: Bundle()
 
         val appName = getAppName(packageName)
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+        val rawTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
             ?: extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString()
-            ?: appName
+            ?: ""
 
         val text = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
             ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
@@ -63,34 +129,69 @@ class NotificationProcessor(
             ?: extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()
             ?: ""
 
-        val sender = extras.getCharSequence(Notification.EXTRA_MESSAGING_PERSON)?.toString()
-            ?: extras.getString(Notification.EXTRA_TITLE)
-
-        val conversationId = extras.getString(Notification.EXTRA_CONVERSATION_TITLE)
-            ?: extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()
-            ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && notification != null) notification.shortcutId else null
-
-        val conversationName = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()
-            ?: sender
-
-        val progress = extras.getInt(Notification.EXTRA_PROGRESS, 0)
-        val progressMax = extras.getInt(Notification.EXTRA_PROGRESS_MAX, 0)
-        val isIndeterminate = extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE, false)
+        val isGroupSummary = (notification?.flags ?: 0) and Notification.FLAG_GROUP_SUMMARY != 0
         val isOngoing = (notification?.flags ?: 0) and Notification.FLAG_ONGOING_EVENT != 0
 
-        // Check if there are individual messages in extras
+        val conversationTitle = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()
+            ?.takeIf { it.isNotBlank() }
+
+        val messagingPerson = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            (extras.getParcelable(Notification.EXTRA_MESSAGING_PERSON) as? Person)?.name?.toString()
+                ?: extras.getCharSequence(Notification.EXTRA_MESSAGING_PERSON)?.toString()
+        } else {
+            extras.getCharSequence(Notification.EXTRA_MESSAGING_PERSON)?.toString()
+        }
+
+        // Extract structured messages from MessagingStyle EXTRA_MESSAGES
+        val structuredMessages = mutableListOf<ExtractedMessage>()
         val rawMessages = mutableListOf<String>()
         val messagesBundleArray = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
         if (messagesBundleArray != null) {
             for (item in messagesBundleArray) {
                 if (item is Bundle) {
-                    val msgText = item.getCharSequence("text")?.toString()
+                    val msgText = item.getCharSequence("text")?.toString()?.trim()
                     if (!msgText.isNullOrBlank()) {
+                        val msgSender = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            (item.getParcelable("sender_person") as? Person)?.name?.toString()
+                                ?: item.getCharSequence("sender")?.toString()
+                        } else {
+                            item.getCharSequence("sender")?.toString()
+                        }?.let { cleanSenderOrTitle(it, appName) }
+                        val msgTime = item.getLong("time", 0L).takeIf { it > 0L }
+                        structuredMessages.add(ExtractedMessage(msgText, msgSender, msgTime))
                         rawMessages.add(msgText)
                     }
                 }
             }
         }
+
+        val cleanedTitle = cleanSenderOrTitle(rawTitle, appName)
+        val senderFromMessage = structuredMessages.lastOrNull()?.sender
+        val resolvedSender = cleanSenderOrTitle(senderFromMessage, appName)
+            ?: cleanSenderOrTitle(messagingPerson, appName)
+            ?: cleanedTitle
+
+        val conversationName = cleanSenderOrTitle(conversationTitle, appName)
+            ?: resolvedSender
+
+        val shortcutId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && notification != null) {
+            notification.shortcutId?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+
+        val conversationId = shortcutId
+            ?: conversationTitle
+            ?: if (structuredMessages.isNotEmpty() || messagingPerson != null) conversationName else null
+
+        val displayTitle = conversationName
+            ?: cleanedTitle
+            ?: resolvedSender
+            ?: rawTitle.ifBlank { appName }
+
+        val progress = extras.getInt(Notification.EXTRA_PROGRESS, 0)
+        val progressMax = extras.getInt(Notification.EXTRA_PROGRESS_MAX, 0)
+        val isIndeterminate = extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE, false)
 
         val timestamp = if (notification?.`when` != null && notification.`when` > 0) {
             notification.`when`
@@ -103,24 +204,35 @@ class NotificationProcessor(
             appName = appName,
             notificationKey = sbn.key ?: "${packageName}_${sbn.id}",
             timestamp = timestamp,
-            title = title,
+            title = displayTitle,
             text = text,
-            sender = sender,
+            sender = resolvedSender,
             conversationId = conversationId,
             conversationName = conversationName,
             isOngoing = isOngoing,
+            isGroupSummary = isGroupSummary,
             progress = progress,
             progressMax = progressMax,
             isIndeterminate = isIndeterminate,
-            rawMessages = rawMessages
+            rawMessages = rawMessages,
+            structuredMessages = structuredMessages
         )
     }
 
     /**
-     * Process parsed notification through classification, progress filter, deduplication, policy resolution, and storage.
-     * Returns the list of successfully inserted items (empty if ignored or duplicate).
+     * Process parsed notification through smart summary filtering, custom exclusion rules,
+     * progress deduplication, policy resolution, update-churn deduplication, and Room storage.
      */
     suspend fun processNotification(parsed: ParsedNotification): List<NotificationItem> {
+        // 0. Smart filtering: drop group summary placeholders & "3 messages from 2 chats" noise
+        val hasStructured = parsed.structuredMessages.isNotEmpty() || parsed.rawMessages.isNotEmpty()
+        if (parsed.isGroupSummary && !hasStructured) {
+            return emptyList()
+        }
+        if (!hasStructured && isSummaryText(parsed.text, parsed.title, parsed.appName)) {
+            return emptyList()
+        }
+
         // 1. Evaluate Progress / Download filtering
         val (isProgress, shouldRecordProgress) = progressTracker.evaluateProgress(
             packageName = parsed.packageName,
@@ -134,85 +246,121 @@ class NotificationProcessor(
         )
 
         if (isProgress && !shouldRecordProgress) {
-            // Drop subsequent updates for this active progress operation
             return emptyList()
         }
 
         // 2. Classify Type
+        val pkgLower = parsed.packageName.lowercase()
         val type = when {
             isProgress -> NotificationType.PROGRESS
-            parsed.conversationId != null || parsed.rawMessages.isNotEmpty() || parsed.packageName.contains("message") || parsed.packageName.contains("whatsapp") || parsed.packageName.contains("telegram") || parsed.packageName.contains("signal") -> NotificationType.MESSAGING
-            parsed.packageName.startsWith("android") || parsed.packageName.startsWith("com.android") || parsed.packageName.startsWith("com.google.android.gms") -> NotificationType.SYSTEM
+            parsed.conversationId != null || hasStructured ||
+                pkgLower.contains("message") || pkgLower.contains("whatsapp") ||
+                pkgLower.contains("telegram") || pkgLower.contains("signal") ||
+                pkgLower.contains("viber") || pkgLower.contains("discord") ||
+                pkgLower.contains("slack") || pkgLower.contains("messenger") -> NotificationType.MESSAGING
+            pkgLower == "android" || pkgLower.startsWith("com.android") ||
+                pkgLower.startsWith("com.google.android.gms") -> NotificationType.SYSTEM
             else -> NotificationType.STANDARD
         }
 
         // 3. Resolve Recording Policy (Chat override -> App policy -> Default policy)
-        val policyInfo = resolvePolicy(parsed.packageName, parsed.conversationId)
-        if (policyInfo.first == RecordingPolicy.IGNORE) {
+        val (policy, retentionHours) = resolvePolicy(parsed.packageName, parsed.conversationId)
+        if (policy == RecordingPolicy.IGNORE) {
             return emptyList()
         }
 
-        val policy = policyInfo.first
-        val retentionHours = policyInfo.second
+        // 4. Load enabled custom exclusion rules once per notification
+        val enabledRules: List<ExclusionRule> = exclusionRuleDao.getEnabledRules().map { it.toDomain() }
+
         val expiresAt = if (policy == RecordingPolicy.TEMPORARY) {
             parsed.timestamp + (retentionHours * 3600 * 1000L)
         } else {
             null
         }
 
-        // 4. Extract logical messages (e.g., A -> A+B -> A+B+C deduplication)
-        val candidateTexts: List<String> = if (parsed.rawMessages.isNotEmpty()) {
-            parsed.rawMessages
-        } else if (type == NotificationType.MESSAGING && parsed.text.contains("\n")) {
-            deduplicationEngine.extractNovelMessages(parsed.packageName, parsed.conversationId, parsed.text)
-        } else {
-            listOf(parsed.text)
+        // 5. Extract logical messages preserving per-message sender & timestamp when available
+        val candidates: List<ExtractedMessage> = when {
+            parsed.structuredMessages.isNotEmpty() -> parsed.structuredMessages
+            parsed.rawMessages.isNotEmpty() -> parsed.rawMessages.map {
+                ExtractedMessage(text = it, sender = parsed.sender, timestamp = parsed.timestamp)
+            }
+            type == NotificationType.MESSAGING && parsed.text.contains("\n") -> {
+                val novel = deduplicationEngine.extractNovelMessages(
+                    parsed.packageName,
+                    parsed.conversationId,
+                    parsed.text
+                )
+                novel.map { ExtractedMessage(text = it, sender = parsed.sender, timestamp = parsed.timestamp) }
+            }
+            else -> listOf(ExtractedMessage(text = parsed.text, sender = parsed.sender, timestamp = parsed.timestamp))
         }
 
         val insertedItems = mutableListOf<NotificationItem>()
 
-        for (candidateText in candidateTexts) {
-            // For progress operations, annotate the initial text with start time if clean
-            val finalText = if (type == NotificationType.PROGRESS && candidateText.isBlank()) {
-                val timeStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(parsed.timestamp))
+        candidates.forEachIndexed { index, candidate ->
+            val msgTimestamp = candidate.timestamp ?: parsed.timestamp
+            val msgSender = cleanSenderOrTitle(candidate.sender, parsed.appName) ?: parsed.sender
+            val finalTitle = cleanSenderOrTitle(parsed.title, parsed.appName)
+                ?: msgSender
+                ?: parsed.conversationName
+                ?: parsed.title
+
+            val finalText = if (type == NotificationType.PROGRESS && candidate.text.isBlank()) {
+                val timeStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(msgTimestamp))
                 "Operation started at $timeStr"
             } else {
-                candidateText
+                candidate.text
             }
 
-            if (parsed.title.isBlank() && finalText.isBlank()) {
-                continue
+            if (finalTitle.isBlank() && finalText.isBlank()) {
+                return@forEachIndexed
+            }
+
+            // Skip individual summary lines inside multi-line notifications
+            if (isSummaryText(finalText, finalTitle, parsed.appName)) {
+                return@forEachIndexed
+            }
+
+            // Check custom exclusion rules (keyword, exact match, regex)
+            if (ExclusionRuleMatcher.matchesAny(enabledRules, parsed.packageName, finalTitle, finalText, msgSender) != null) {
+                return@forEachIndexed
+            }
+
+            // Suppress update repost churn for single-body notifications on the exact same key
+            if (candidates.size == 1 && !hasStructured &&
+                deduplicationEngine.isNotificationUpdateChurn(parsed.notificationKey, finalText, msgTimestamp)
+            ) {
+                return@forEachIndexed
             }
 
             val fingerprint = deduplicationEngine.computeFingerprint(
                 packageName = parsed.packageName,
                 conversationId = parsed.conversationId,
-                sender = parsed.sender,
-                title = parsed.title,
+                sender = msgSender,
+                title = finalTitle,
                 content = finalText,
-                timestamp = parsed.timestamp
+                timestamp = msgTimestamp,
+                messageSequence = if (candidates.size > 1) index else null
             )
 
-            // In-memory duplicate check
             if (deduplicationEngine.isInMemoryDuplicate(fingerprint)) {
-                continue
+                return@forEachIndexed
             }
 
-            // Database duplicate check
             val existing = notificationDao.findByFingerprint(fingerprint)
             if (existing != null) {
-                deduplicationEngine.registerFingerprint(fingerprint, parsed.timestamp)
-                continue
+                deduplicationEngine.registerFingerprint(fingerprint, msgTimestamp)
+                return@forEachIndexed
             }
 
             val item = NotificationItem(
                 packageName = parsed.packageName,
                 appName = parsed.appName,
                 notificationKey = parsed.notificationKey,
-                timestamp = parsed.timestamp,
-                title = parsed.title,
+                timestamp = msgTimestamp,
+                title = finalTitle,
                 text = finalText,
-                sender = parsed.sender,
+                sender = msgSender,
                 conversationId = parsed.conversationId,
                 conversationName = parsed.conversationName,
                 type = type,
@@ -226,8 +374,11 @@ class NotificationProcessor(
             val newId = notificationDao.insertNotification(entity)
             val insertedItem = item.copy(id = newId)
 
-            deduplicationEngine.registerFingerprint(fingerprint, parsed.timestamp)
-            preferencesRepository.setLastNotificationTimestamp(parsed.timestamp)
+            deduplicationEngine.registerFingerprint(fingerprint, msgTimestamp)
+            if (candidates.size == 1 && !hasStructured) {
+                deduplicationEngine.recordNotificationKeyState(parsed.notificationKey, finalText, msgTimestamp)
+            }
+            preferencesRepository.setLastNotificationTimestamp(msgTimestamp)
             insertedItems.add(insertedItem)
         }
 
@@ -244,7 +395,6 @@ class NotificationProcessor(
         packageName: String,
         conversationId: String?
     ): Pair<RecordingPolicy, Long> {
-        // 1. Chat override
         if (!conversationId.isNullOrBlank()) {
             val chatPolicy = policyDao.getChatPolicy(packageName, conversationId)
             if (chatPolicy != null) {
@@ -252,13 +402,11 @@ class NotificationProcessor(
             }
         }
 
-        // 2. App policy
         val appPolicy = policyDao.getAppPolicy(packageName)
         if (appPolicy != null) {
             return Pair(RecordingPolicy.fromString(appPolicy.policy), appPolicy.retentionDurationHours)
         }
 
-        // 3. Global default policy
         val defaultPolicy = preferencesRepository.defaultPolicyFlow.first()
         val defaultHours = preferencesRepository.defaultRetentionHoursFlow.first()
         return Pair(defaultPolicy, defaultHours)

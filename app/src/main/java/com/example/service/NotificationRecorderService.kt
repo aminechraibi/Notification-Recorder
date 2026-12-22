@@ -6,8 +6,8 @@ import android.os.Build
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
-import android.util.Log
 import com.example.data.local.AppDatabase
+import com.example.data.logging.DiagnosticsLogger
 import com.example.data.repository.NotificationRepository
 import com.example.data.repository.PreferencesRepository
 import com.example.domain.engine.NotificationProcessor
@@ -27,6 +27,7 @@ class NotificationRecorderService : NotificationListenerService() {
     private lateinit var processor: NotificationProcessor
     private lateinit var repository: NotificationRepository
     private lateinit var preferencesRepository: PreferencesRepository
+    private lateinit var logger: DiagnosticsLogger
 
     companion object {
         private const val TAG = "NotifRecorderService"
@@ -48,6 +49,8 @@ class NotificationRecorderService : NotificationListenerService() {
 
     override fun onCreate() {
         super.onCreate()
+        logger = DiagnosticsLogger.getInstance(applicationContext)
+        logger.installUncaughtExceptionHandler()
         val db = AppDatabase.getInstance(applicationContext)
         preferencesRepository = PreferencesRepository(applicationContext)
         repository = NotificationRepository(db)
@@ -55,24 +58,25 @@ class NotificationRecorderService : NotificationListenerService() {
             context = applicationContext,
             notificationDao = db.notificationDao(),
             policyDao = db.policyDao(),
+            exclusionRuleDao = db.exclusionRuleDao(),
             preferencesRepository = preferencesRepository
         )
-        Log.d(TAG, "NotificationRecorderService created")
     }
 
     override fun onListenerConnected() {
         super.onListenerConnected()
         _isServiceConnected.value = true
-        Log.d(TAG, "NotificationListenerService Connected")
 
         serviceScope.launch {
             try {
-                // Check if there was a previous disconnect gap
+                // Opportunistic expired record cleanup on listener reconnect (no polling)
+                repository.cleanExpired()
+
                 val lastDisconnect = preferencesRepository.lastDisconnectTimestampFlow.first()
                 if (lastDisconnect != null && lastDisconnect > 0) {
                     val now = System.currentTimeMillis()
                     val gapDuration = now - lastDisconnect
-                    if (gapDuration >= 5000L) { // Gap greater than 5 seconds
+                    if (gapDuration >= 5000L) {
                         repository.recordGap(
                             disconnectedAt = lastDisconnect,
                             reconnectedAt = now,
@@ -82,10 +86,9 @@ class NotificationRecorderService : NotificationListenerService() {
                     preferencesRepository.setLastDisconnectTimestamp(null)
                 }
 
-                // Reconcile active notifications
                 reconcileActiveNotifications()
             } catch (e: Exception) {
-                Log.e(TAG, "Error in onListenerConnected handling", e)
+                logger.logError(TAG, "Error handling onListenerConnected", e)
             }
         }
     }
@@ -93,14 +96,14 @@ class NotificationRecorderService : NotificationListenerService() {
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
         _isServiceConnected.value = false
-        Log.w(TAG, "NotificationListenerService Disconnected")
+        logger.logWarn(TAG, "NotificationListenerService disconnected")
 
         val disconnectTime = System.currentTimeMillis()
         serviceScope.launch {
             try {
                 preferencesRepository.setLastDisconnectTimestamp(disconnectTime)
             } catch (e: Exception) {
-                Log.e(TAG, "Error recording disconnect time", e)
+                logger.logError(TAG, "Error recording disconnect timestamp", e)
             }
         }
 
@@ -108,7 +111,7 @@ class NotificationRecorderService : NotificationListenerService() {
             try {
                 requestRebind(ComponentName(this, NotificationRecorderService::class.java))
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to request rebind", e)
+                logger.logError(TAG, "Failed to request listener rebind", e)
             }
         }
     }
@@ -116,13 +119,15 @@ class NotificationRecorderService : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         super.onNotificationPosted(sbn)
         if (sbn == null) return
+        // Never record our own notifications to avoid feedback loops
+        if (sbn.packageName == packageName) return
 
         serviceScope.launch {
             try {
                 val parsed = processor.parseStatusBarNotification(sbn)
                 processor.processNotification(parsed)
             } catch (e: Exception) {
-                Log.e(TAG, "Error processing posted notification from ${sbn.packageName}", e)
+                logger.logError(TAG, "Error processing notification from ${sbn.packageName}", e)
             }
         }
     }
@@ -134,20 +139,20 @@ class NotificationRecorderService : NotificationListenerService() {
         try {
             processor.onNotificationRemoved(sbn)
         } catch (e: Exception) {
-            Log.e(TAG, "Error handling notification removed", e)
+            logger.logError(TAG, "Error handling notification removal", e)
         }
     }
 
     private suspend fun reconcileActiveNotifications() {
         try {
             val active = activeNotifications ?: return
-            Log.d(TAG, "Reconciling ${active.size} active notifications")
             for (sbn in active) {
+                if (sbn.packageName == packageName) continue
                 val parsed = processor.parseStatusBarNotification(sbn)
                 processor.processNotification(parsed)
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Error reconciling active notifications", e)
+            logger.logError(TAG, "Error reconciling active notifications", e)
         }
     }
 
@@ -155,6 +160,5 @@ class NotificationRecorderService : NotificationListenerService() {
         super.onDestroy()
         _isServiceConnected.value = false
         serviceScope.cancel()
-        Log.d(TAG, "NotificationRecorderService destroyed")
     }
 }

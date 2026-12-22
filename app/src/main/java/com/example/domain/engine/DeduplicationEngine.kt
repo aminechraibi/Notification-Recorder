@@ -10,10 +10,20 @@ class DeduplicationEngine(
     private val maxCacheSize: Int = 500,
     private val timeWindowMs: Long = 3000L
 ) {
-    // In-memory LRU cache of recent fingerprints to prevent re-inserting repeats
+    // In-memory LRU cache of recent fingerprints to prevent re-inserting update churn
     private val recentFingerprints = Collections.synchronizedMap(
         object : LinkedHashMap<String, Long>(maxCacheSize, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean {
+                return size > maxCacheSize
+            }
+        }
+    )
+
+    // Tracks last known (normalized text, timestamp) per active notificationKey
+    // so repeated re-posts of unchanged content are suppressed while genuinely new messages pass.
+    private val lastByNotificationKey = Collections.synchronizedMap(
+        object : LinkedHashMap<String, Pair<String, Long>>(maxCacheSize, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<String, Long>>?): Boolean {
                 return size > maxCacheSize
             }
         }
@@ -28,7 +38,8 @@ class DeduplicationEngine(
         sender: String?,
         title: String?,
         content: String,
-        timestamp: Long
+        timestamp: Long,
+        messageSequence: Int? = null
     ): String {
         val normalizedPkg = packageName.trim().lowercase()
         val normalizedConv = conversationId?.trim()?.lowercase() ?: ""
@@ -36,11 +47,35 @@ class DeduplicationEngine(
         val normalizedTitle = title?.trim()?.lowercase() ?: ""
         val normalizedText = content.trim().lowercase()
 
-        // Group timestamps within time window if content is identical to catch fast duplicates
+        // Group timestamps within time window if content is identical to catch fast update churn,
+        // while preserving genuinely new identical messages sent in a later time bucket.
         val timeBucket = timestamp / timeWindowMs
+        val seqPart = messageSequence?.let { "|$it" } ?: ""
 
-        val raw = "$normalizedPkg|$normalizedConv|$normalizedSender|$normalizedTitle|$normalizedText|$timeBucket"
+        val raw = "$normalizedPkg|$normalizedConv|$normalizedSender|$normalizedTitle|$normalizedText|$timeBucket$seqPart"
         return sha256(raw)
+    }
+
+    /**
+     * Suppresses notification update churn where the OS/app re-posts the exact same notificationKey
+     * and text with a slightly newer timestamp (within [maxUpdateChurnMs]).
+     * Returns true if this looks like an update repost of the same unchanged notification.
+     */
+    fun isNotificationUpdateChurn(
+        notificationKey: String,
+        content: String,
+        timestamp: Long,
+        maxUpdateChurnMs: Long = 30_000L
+    ): Boolean {
+        val normalized = content.trim().lowercase()
+        val previous = lastByNotificationKey[notificationKey] ?: return false
+        val sameText = previous.first == normalized
+        val elapsed = timestamp - previous.second
+        return sameText && elapsed in 0L..maxUpdateChurnMs
+    }
+
+    fun recordNotificationKeyState(notificationKey: String, content: String, timestamp: Long) {
+        lastByNotificationKey[notificationKey] = Pair(content.trim().lowercase(), timestamp)
     }
 
     fun isInMemoryDuplicate(fingerprint: String): Boolean {
@@ -76,16 +111,12 @@ class DeduplicationEngine(
         val novel = lines.filter { line -> !seen.contains(line) }
         lines.forEach { seen.add(it) }
 
-        // If all lines were already seen, return emptyList or fallback to last line only if seen was empty
-        return if (novel.isNotEmpty()) {
-            novel
-        } else {
-            emptyList()
-        }
+        return if (novel.isNotEmpty()) novel else emptyList()
     }
 
     fun clearCache() {
         recentFingerprints.clear()
+        lastByNotificationKey.clear()
         recentConversationLines.clear()
     }
 

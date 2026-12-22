@@ -132,4 +132,10 @@ class PreferencesRepository(private val context: Context) {
             preferences[KEY_FAVORITE_APPS] = current
         }
     }
+
+    suspend fun replaceFavoriteApps(apps: Set<String>) {
+        dataStore.edit { preferences ->
+            preferences[KEY_FAVORITE_APPS] = apps
+        }
+    }
 }

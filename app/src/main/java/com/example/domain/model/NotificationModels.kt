@@ -95,3 +95,26 @@ data class RecorderHealth(
     val recentGaps: List<CaptureGap> = emptyList(),
     val isReady: Boolean = false
 )
+
+enum class ExclusionMatchType(val label: String) {
+    KEYWORD("Keyword"),
+    EXACT("Exact Match"),
+    REGEX("Regex");
+
+    companion object {
+        fun fromString(value: String?): ExclusionMatchType {
+            return entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: KEYWORD
+        }
+    }
+}
+
+data class ExclusionRule(
+    val id: Long = 0,
+    val pattern: String,
+    val matchType: ExclusionMatchType = ExclusionMatchType.KEYWORD,
+    val packageName: String? = null,
+    val description: String = "",
+    val isEnabled: Boolean = true,
+    val createdAt: Long = System.currentTimeMillis()
+)
+

@@ -14,7 +14,7 @@ import androidx.compose.ui.unit.dp
 import com.example.domain.model.NotificationItem
 import com.example.domain.model.NotificationType
 import com.example.domain.model.RecordingPolicy
-import com.example.ui.screens.timeline.NotificationCard
+import com.example.ui.screens.timeline.NotificationBubble
 import com.example.ui.theme.MyApplicationTheme
 import com.github.takahirom.roborazzi.RobolectricDeviceQualifiers
 import com.github.takahirom.roborazzi.captureRoboImage
@@ -58,13 +58,16 @@ class GreetingScreenshotTest {
                     modifier = Modifier.fillMaxSize()
                 ) {
                     Box(modifier = Modifier.padding(16.dp)) {
-                        NotificationCard(
+                        NotificationBubble(
                             item = sampleItem,
                             isSelected = false,
                             isMultiSelectMode = false,
                             onToggleSelect = {},
                             onDelete = {},
-                            onFilterApp = {}
+                            onFilterApp = {},
+                            onFilterSender = {},
+                            onExcludeSimilar = {},
+                            onDisableApp = {}
                         )
                     }
                 }

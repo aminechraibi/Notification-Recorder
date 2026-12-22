@@ -3,6 +3,7 @@ package com.example.ui.screens.timeline
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -13,7 +14,6 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,18 +31,25 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.NotificationsOff
+import androidx.compose.material.icons.filled.OpenInFull
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -62,52 +69,31 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import android.content.Intent
-import android.net.Uri
-import androidx.compose.material.icons.filled.FilterList
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.OpenInFull
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import com.example.ui.components.ClickableUrlText
-import com.example.ui.components.NotificationDetailDialog
-import com.example.ui.components.UrlActionChips
-import com.example.ui.components.extractUrls
+import com.example.domain.engine.ExclusionRuleMatcher
 import com.example.domain.model.NotificationItem
 import com.example.domain.model.NotificationType
-import com.example.domain.model.RecordingPolicy
 import com.example.ui.DateFilter
 import com.example.ui.MainViewModel
-import com.example.ui.theme.AlertRed
-import com.example.ui.theme.AlertRedContainer
-import com.example.ui.theme.BrandBlue
-import com.example.ui.theme.BrandBlueContainer
-import com.example.ui.theme.MessagingGreen
-import com.example.ui.theme.NeutralBorder
-import com.example.ui.theme.NeutralSurfaceVariant
-import com.example.ui.theme.NeutralTextPrimary
-import com.example.ui.theme.NeutralTextSecondary
-import com.example.ui.theme.NeutralTextTertiary
-import com.example.ui.theme.OnBrandBlueContainer
-import com.example.ui.theme.PurpleAccent
-import com.example.ui.theme.PurpleAccentContainer
-import com.example.ui.theme.SuccessGreen
-import com.example.ui.theme.SuccessGreenContainer
-import com.example.ui.theme.SuccessGreenLightContainer
-import com.example.ui.theme.WarningAmber
-import com.example.ui.theme.WarningAmberContainer
+import com.example.ui.components.ClickableUrlText
+import com.example.ui.components.ExclusionRuleDialog
+import com.example.ui.components.NotificationDetailDialog
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+
+private sealed class TimelineRow {
+    data class DateHeader(val label: String, val key: String) : TimelineRow()
+    data class MessageRow(val item: NotificationItem) : TimelineRow()
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -117,7 +103,51 @@ fun TimelineScreen(
 ) {
     val context = LocalContext.current
     val timelineState by viewModel.timelineState.collectAsStateWithLifecycle()
-    val isConnected by viewModel.isServiceConnected.collectAsStateWithLifecycle()
+    var excludeDialogTarget by remember { mutableStateOf<NotificationItem?>(null) }
+    var showSenderMenu by remember { mutableStateOf(false) }
+
+    // Group notifications into minimalist date sections
+    val groupedRows = remember(timelineState.notifications) {
+        val headerFmt = SimpleDateFormat("EEEE, MMM d, yyyy", Locale.getDefault())
+        val keyFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val nowCal = Calendar.getInstance()
+        val todayKey = keyFmt.format(nowCal.time)
+        val yestCal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }
+        val yesterdayKey = keyFmt.format(yestCal.time)
+
+        val rows = mutableListOf<TimelineRow>()
+        var lastDateKey: String? = null
+        timelineState.notifications.forEach { item ->
+            val date = Date(item.timestamp)
+            val dateKey = keyFmt.format(date)
+            if (dateKey != lastDateKey) {
+                val label = when (dateKey) {
+                    todayKey -> "Today"
+                    yesterdayKey -> "Yesterday"
+                    else -> headerFmt.format(date)
+                }
+                rows.add(TimelineRow.DateHeader(label, "header_$dateKey"))
+                lastDateKey = dateKey
+            }
+            rows.add(TimelineRow.MessageRow(item))
+        }
+        rows
+    }
+
+    excludeDialogTarget?.let { target ->
+        ExclusionRuleDialog(
+            initialPattern = ExclusionRuleMatcher.suggestPattern(target.title, target.text, target.appName),
+            initialPackageName = target.packageName,
+            initialAppName = target.appName,
+            initialDescription = "From ${target.appName}",
+            onDismiss = { excludeDialogTarget = null },
+            onSave = { pattern, matchType, pkg, desc ->
+                viewModel.addExclusionRule(pattern, matchType, pkg, desc)
+                excludeDialogTarget = null
+                Toast.makeText(context, "Exclusion rule created", Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
 
     Column(
         modifier = modifier
@@ -125,7 +155,7 @@ fun TimelineScreen(
             .background(MaterialTheme.colorScheme.background)
             .testTag("timeline_screen")
     ) {
-        // Search & Filter Header Container with Crisp Surface Elevation and Outline
+        // Search & Filter Header
         Surface(
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
@@ -134,9 +164,8 @@ fun TimelineScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
-                // Search Field & Actions
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
@@ -149,13 +178,19 @@ fun TimelineScreen(
                             .testTag("search_text_field"),
                         placeholder = {
                             Text(
-                                "Search notifications (FTS)...",
+                                "Search messages, senders, apps...",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = NeutralTextTertiary
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         },
                         leadingIcon = {
-                            Icon(Icons.Default.Search, contentDescription = "Search", tint = BrandBlue)
+                            Icon(
+                                Icons.Default.Search,
+                                contentDescription = "Search",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
                         },
                         trailingIcon = {
                             if (timelineState.searchQuery.isNotBlank()) {
@@ -163,7 +198,11 @@ fun TimelineScreen(
                                     onClick = { viewModel.setSearchQuery("") },
                                     modifier = Modifier.testTag("clear_search_button")
                                 ) {
-                                    Icon(Icons.Default.Close, contentDescription = "Clear search", tint = NeutralTextTertiary)
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "Clear search",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
                             }
                         },
@@ -171,46 +210,38 @@ fun TimelineScreen(
                         shape = RoundedCornerShape(14.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedContainerColor = MaterialTheme.colorScheme.surface,
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                            focusedBorderColor = BrandBlue,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            focusedBorderColor = MaterialTheme.colorScheme.primary,
                             unfocusedBorderColor = MaterialTheme.colorScheme.outline
                         )
                     )
 
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
 
                     IconButton(
                         onClick = { viewModel.toggleSortOrder() },
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
-                            .testTag("toggle_sort_button")
+                        modifier = Modifier.testTag("toggle_sort_button")
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.Sort,
                             contentDescription = "Toggle sort order",
-                            tint = if (timelineState.isSortNewestFirst) BrandBlue else NeutralTextSecondary
+                            tint = if (timelineState.isSortNewestFirst) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
 
-                    Spacer(modifier = Modifier.width(4.dp))
-
                     IconButton(
                         onClick = { viewModel.toggleMultiSelectMode() },
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(if (timelineState.isMultiSelectMode) BrandBlueContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
-                            .testTag("toggle_multi_select_button")
+                        modifier = Modifier.testTag("toggle_multi_select_button")
                     ) {
                         Icon(
                             imageVector = if (timelineState.isMultiSelectMode) Icons.Default.CheckCircle else Icons.Default.SelectAll,
                             contentDescription = "Multi-select",
-                            tint = if (timelineState.isMultiSelectMode) BrandBlue else NeutralTextSecondary
+                            tint = if (timelineState.isMultiSelectMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
 
                 // Type Filter Chips
                 LazyRow(
@@ -231,13 +262,11 @@ fun TimelineScreen(
                             shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(
                                 1.dp,
-                                if (isAllSelected) BrandBlue else MaterialTheme.colorScheme.outline
+                                if (isAllSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
                             ),
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = BrandBlueContainer,
-                                selectedLabelColor = OnBrandBlueContainer,
-                                containerColor = MaterialTheme.colorScheme.surface,
-                                labelColor = NeutralTextSecondary
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
                             ),
                             modifier = Modifier.testTag("filter_all")
                         )
@@ -256,25 +285,23 @@ fun TimelineScreen(
                             shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(
                                 1.dp,
-                                if (isSelected) BrandBlue else MaterialTheme.colorScheme.outline
+                                if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
                             ),
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = BrandBlueContainer,
-                                selectedLabelColor = OnBrandBlueContainer,
-                                containerColor = MaterialTheme.colorScheme.surface,
-                                labelColor = NeutralTextSecondary
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
                             ),
                             modifier = Modifier.testTag("filter_${type.name.lowercase()}")
                         )
                     }
                 }
 
-                // Date Filter Chips & Package Filter Badge
+                // Date, Sender & Active App Filter Chips
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 6.dp)
+                        .padding(top = 4.dp)
                 ) {
                     items(DateFilter.entries) { dateFilter ->
                         val isSelected = timelineState.selectedDateFilter == dateFilter
@@ -291,16 +318,70 @@ fun TimelineScreen(
                             shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(
                                 1.dp,
-                                if (isSelected) BrandBlue else MaterialTheme.colorScheme.outline
+                                if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
                             ),
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = BrandBlueContainer,
-                                selectedLabelColor = OnBrandBlueContainer,
-                                containerColor = MaterialTheme.colorScheme.surface,
-                                labelColor = NeutralTextSecondary
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
                             ),
                             modifier = Modifier.testTag("date_filter_${dateFilter.name.lowercase()}")
                         )
+                    }
+
+                    if (timelineState.availableSenders.isNotEmpty()) {
+                        item {
+                            Box {
+                                FilterChip(
+                                    selected = timelineState.selectedSender != null,
+                                    onClick = {
+                                        if (timelineState.selectedSender != null) {
+                                            viewModel.setSelectedSender(null)
+                                        } else {
+                                            showSenderMenu = true
+                                        }
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.Person,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            timelineState.selectedSender?.let { "$it ✕" } ?: "Sender",
+                                            fontSize = 12.sp,
+                                            maxLines = 1
+                                        )
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (timelineState.selectedSender != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                                    ),
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                    ),
+                                    modifier = Modifier.testTag("sender_filter_chip")
+                                )
+
+                                DropdownMenu(
+                                    expanded = showSenderMenu,
+                                    onDismissRequest = { showSenderMenu = false }
+                                ) {
+                                    timelineState.availableSenders.take(20).forEach { sender ->
+                                        DropdownMenuItem(
+                                            text = { Text(sender, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                            onClick = {
+                                                showSenderMenu = false
+                                                viewModel.setSelectedSender(sender)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     if (timelineState.selectedPackage != null) {
@@ -308,12 +389,12 @@ fun TimelineScreen(
                             FilterChip(
                                 selected = true,
                                 onClick = { viewModel.setSelectedPackage(null) },
-                                label = { Text("App Filter: ✕", fontSize = 12.sp, fontWeight = FontWeight.Bold) },
+                                label = { Text("App Filter ✕", fontSize = 12.sp, fontWeight = FontWeight.Bold) },
                                 shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, BrandBlue),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
                                 colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = BrandBlueContainer,
-                                    selectedLabelColor = OnBrandBlueContainer
+                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
                                 ),
                                 modifier = Modifier.testTag("clear_app_filter_chip")
                             )
@@ -323,10 +404,10 @@ fun TimelineScreen(
             }
         }
 
-        // Multi-Select Action Bar
+        // Multi-Select Bar
         AnimatedVisibility(visible = timelineState.isMultiSelectMode) {
             Surface(
-                color = BrandBlueContainer,
+                color = MaterialTheme.colorScheme.primaryContainer,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("multi_select_bar")
@@ -334,7 +415,7 @@ fun TimelineScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -342,17 +423,15 @@ fun TimelineScreen(
                         text = "${timelineState.selectedIds.size} Selected",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
-                        color = OnBrandBlueContainer
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TextButton(
-                            onClick = {
-                                viewModel.selectAll(timelineState.notifications.map { it.id })
-                            },
+                            onClick = { viewModel.selectAll(timelineState.notifications.map { it.id }) },
                             modifier = Modifier.testTag("select_all_button")
                         ) {
-                            Text("Select All", color = BrandBlue, fontWeight = FontWeight.Bold)
+                            Text("All", fontWeight = FontWeight.Bold)
                         }
 
                         IconButton(
@@ -361,16 +440,14 @@ fun TimelineScreen(
                                     timelineState.selectedIds.contains(it.id)
                                 }
                                 if (selectedItems.isNotEmpty()) {
-                                    val text = viewModel.getExportText(selectedItems)
-                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    clipboard.setPrimaryClip(ClipData.newPlainText("Notifications", text))
-                                    Toast.makeText(context, "Copied ${selectedItems.size} notifications", Toast.LENGTH_SHORT).show()
+                                    copyToClipboard(context, "Notifications", viewModel.getExportText(selectedItems))
+                                    Toast.makeText(context, "Copied ${selectedItems.size} records", Toast.LENGTH_SHORT).show()
                                 }
                             },
                             enabled = timelineState.selectedIds.isNotEmpty(),
                             modifier = Modifier.testTag("copy_selected_button")
                         ) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = "Copy Selected", tint = OnBrandBlueContainer)
+                            Icon(Icons.Default.ContentCopy, contentDescription = "Copy Selected")
                         }
 
                         IconButton(
@@ -378,43 +455,21 @@ fun TimelineScreen(
                             enabled = timelineState.selectedIds.isNotEmpty(),
                             modifier = Modifier.testTag("delete_selected_button")
                         ) {
-                            Icon(Icons.Default.Delete, contentDescription = "Delete Selected", tint = AlertRed)
+                            Icon(Icons.Default.Delete, contentDescription = "Delete Selected", tint = MaterialTheme.colorScheme.error)
                         }
 
                         IconButton(
                             onClick = { viewModel.clearSelection() },
                             modifier = Modifier.testTag("cancel_selection_button")
                         ) {
-                            Icon(Icons.Default.Close, contentDescription = "Cancel", tint = OnBrandBlueContainer)
+                            Icon(Icons.Default.Close, contentDescription = "Cancel")
                         }
                     }
                 }
             }
         }
 
-        // Section Title & Counter
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Recent Activity",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onBackground
-            )
-            Text(
-                text = "${timelineState.notifications.size} records",
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = NeutralTextTertiary
-            )
-        }
-
-        // Notification List or Empty State
+        // Minimalist Date-Grouped Bubble List or Empty State
         if (timelineState.notifications.isEmpty()) {
             Box(
                 modifier = Modifier
@@ -428,7 +483,7 @@ fun TimelineScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(72.dp)
+                            .size(64.dp)
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.surfaceVariant)
                             .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape),
@@ -437,23 +492,24 @@ fun TimelineScreen(
                         Icon(
                             imageVector = Icons.Default.History,
                             contentDescription = null,
-                            tint = NeutralTextTertiary,
-                            modifier = Modifier.size(36.dp)
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(32.dp)
                         )
                     }
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
                     Text(
-                        text = if (timelineState.searchQuery.isNotBlank()) "No notifications match '${timelineState.searchQuery}'" else "No Recorded Notifications",
+                        text = if (timelineState.searchQuery.isNotBlank()) "No matches for '${timelineState.searchQuery}'" else "No Recorded Notifications",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onBackground
+                        color = MaterialTheme.colorScheme.onBackground,
+                        textAlign = TextAlign.Center
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = if (timelineState.searchQuery.isNotBlank()) "Try refining your search query or adjusting filter chips." else "Active notifications will be logged and preserved securely here.",
+                        text = if (timelineState.searchQuery.isNotBlank()) "Try adjusting your search or filter chips." else "Incoming notifications and messages will appear here grouped by date.",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = NeutralTextSecondary,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
                     )
                 }
             }
@@ -462,45 +518,93 @@ fun TimelineScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .testTag("notification_list"),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(
-                    items = timelineState.notifications,
-                    key = { it.id }
-                ) { item ->
-                    NotificationCard(
-                        item = item,
-                        isSelected = timelineState.selectedIds.contains(item.id),
-                        isMultiSelectMode = timelineState.isMultiSelectMode,
-                        onToggleSelect = { viewModel.toggleSelection(item.id) },
-                        onDelete = { viewModel.deleteNotification(item.id) },
-                        onFilterApp = { viewModel.setSelectedPackage(item.packageName) }
-                    )
+                    items = groupedRows,
+                    key = { row ->
+                        when (row) {
+                            is TimelineRow.DateHeader -> row.key
+                            is TimelineRow.MessageRow -> "msg_${row.item.id}"
+                        }
+                    }
+                ) { row ->
+                    when (row) {
+                        is TimelineRow.DateHeader -> DateGroupHeader(row.label)
+                        is TimelineRow.MessageRow -> NotificationBubble(
+                            item = row.item,
+                            isSelected = timelineState.selectedIds.contains(row.item.id),
+                            isMultiSelectMode = timelineState.isMultiSelectMode,
+                            onToggleSelect = { viewModel.toggleSelection(row.item.id) },
+                            onDelete = { viewModel.deleteNotification(row.item.id) },
+                            onFilterApp = { viewModel.setSelectedPackage(row.item.packageName) },
+                            onFilterSender = { row.item.sender?.let(viewModel::setSelectedSender) },
+                            onExcludeSimilar = { excludeDialogTarget = row.item },
+                            onDisableApp = {
+                                viewModel.disableRecordingForApp(row.item.packageName, row.item.appName)
+                                Toast.makeText(
+                                    context,
+                                    "Disabled recording for ${row.item.appName}",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        )
+                    }
                 }
             }
         }
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
-fun NotificationCard(
+private fun DateGroupHeader(label: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp, bottom = 2.dp),
+        horizontalArrangement = Arrangement.Center
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun NotificationBubble(
     item: NotificationItem,
     isSelected: Boolean,
     isMultiSelectMode: Boolean,
     onToggleSelect: () -> Unit,
     onDelete: () -> Unit,
-    onFilterApp: () -> Unit
+    onFilterApp: () -> Unit,
+    onFilterSender: () -> Unit,
+    onExcludeSimilar: () -> Unit,
+    onDisableApp: () -> Unit
 ) {
     val context = LocalContext.current
-    var isExpanded by remember { mutableStateOf(false) }
     var showDetailDialog by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
 
-    val dateFormat = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
-    val formattedTime = remember(item.timestamp) { dateFormat.format(Date(item.timestamp)) }
-    val isLongMessage = remember(item.text) { item.text.length > 90 || item.text.contains("\n") }
+    val timeFormat = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    val formattedTime = remember(item.timestamp) { timeFormat.format(Date(item.timestamp)) }
+    val displaySender = remember(item.sender, item.title, item.appName) {
+        item.sender?.takeIf { it.isNotBlank() && !it.equals(item.appName, ignoreCase = true) }
+            ?: item.title.takeIf { it.isNotBlank() && !it.equals(item.appName, ignoreCase = true) }
+            ?: item.appName
+    }
 
     if (showDetailDialog) {
         NotificationDetailDialog(
@@ -509,128 +613,166 @@ fun NotificationCard(
         )
     }
 
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .combinedClickable(
-                onClick = {
-                    if (isMultiSelectMode) {
-                        onToggleSelect()
-                    } else {
-                        isExpanded = !isExpanded
-                    }
-                },
-                onLongClick = {
-                    if (!isMultiSelectMode) {
-                        showMenu = true
-                    } else {
-                        onToggleSelect()
-                    }
-                }
-            )
-            .testTag("notification_card_${item.id}"),
-        colors = CardDefaults.cardColors(
-            containerColor = if (isSelected) BrandBlueContainer.copy(alpha = 0.45f)
-            else MaterialTheme.colorScheme.surface
-        ),
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(
-            1.dp,
-            if (isSelected) BrandBlue else MaterialTheme.colorScheme.outline
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.5.dp, pressedElevation = 3.dp)
+    val (avatarBg, avatarFg, defaultIcon) = when (item.type) {
+        NotificationType.MESSAGING -> Triple(
+            MaterialTheme.colorScheme.tertiaryContainer,
+            MaterialTheme.colorScheme.tertiary,
+            Icons.AutoMirrored.Filled.Chat
+        )
+        NotificationType.PROGRESS -> Triple(
+            MaterialTheme.colorScheme.secondaryContainer,
+            MaterialTheme.colorScheme.secondary,
+            Icons.Default.Download
+        )
+        NotificationType.SYSTEM -> Triple(
+            MaterialTheme.colorScheme.primaryContainer,
+            MaterialTheme.colorScheme.primary,
+            Icons.Default.Notifications
+        )
+        NotificationType.STANDARD -> Triple(
+            MaterialTheme.colorScheme.surfaceVariant,
+            MaterialTheme.colorScheme.onSurfaceVariant,
+            Icons.Default.Notifications
+        )
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp)
+        // Compact App/Category Avatar beside the bubble
+        Box(
+            modifier = Modifier
+                .padding(top = 4.dp)
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(avatarBg)
+                .border(1.dp, avatarFg.copy(alpha = 0.25f), CircleShape),
+            contentAlignment = Alignment.Center
         ) {
-            // Top Row: App Icon Badge + App / Sender Name + Timestamp + Context Menu
+            Icon(
+                imageVector = if (isMultiSelectMode && isSelected) Icons.Default.CheckCircle else defaultIcon,
+                contentDescription = item.appName,
+                tint = if (isMultiSelectMode && isSelected) MaterialTheme.colorScheme.primary else avatarFg,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+
+        Spacer(modifier = Modifier.width(8.dp))
+
+        // Compact Minimalist Message Bubble
+        Surface(
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 16.dp, bottomEnd = 16.dp, bottomStart = 16.dp))
+                .combinedClickable(
+                    onClick = {
+                        if (isMultiSelectMode) onToggleSelect() else showDetailDialog = true
+                    },
+                    onLongClick = {
+                        if (isMultiSelectMode) onToggleSelect() else showMenu = true
+                    }
+                )
+                .testTag("notification_card_${item.id}"),
+            color = if (isSelected) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+            } else {
+                MaterialTheme.colorScheme.surface
+            },
+            shape = RoundedCornerShape(topStart = 4.dp, topEnd = 16.dp, bottomEnd = 16.dp, bottomStart = 16.dp),
+            border = BorderStroke(
+                1.dp,
+                if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+            )
+        ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier.padding(start = 12.dp, end = 2.dp, top = 8.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.Top
             ) {
-                if (isMultiSelectMode) {
-                    Icon(
-                        imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                        contentDescription = "Selected",
-                        tint = if (isSelected) BrandBlue else NeutralTextTertiary,
-                        modifier = Modifier
-                            .size(22.dp)
-                            .padding(end = 8.dp)
-                    )
-                }
-
-                // Themed circular app avatar (Distinct Modern container)
-                val (avatarBg, avatarFg, defaultIcon) = when (item.type) {
-                    NotificationType.MESSAGING -> Triple(SuccessGreenLightContainer, MessagingGreen, Icons.AutoMirrored.Filled.Chat)
-                    NotificationType.PROGRESS -> Triple(PurpleAccentContainer, PurpleAccent, Icons.Default.Download)
-                    NotificationType.SYSTEM -> Triple(BrandBlueContainer, BrandBlue, Icons.Default.Notifications)
-                    NotificationType.STANDARD -> Triple(NeutralSurfaceVariant, NeutralTextSecondary, Icons.Default.Notifications)
-                }
-
-                Box(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(CircleShape)
-                        .background(avatarBg)
-                        .border(1.dp, avatarFg.copy(alpha = 0.25f), CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = defaultIcon,
-                        contentDescription = null,
-                        tint = avatarFg,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(12.dp))
-
                 Column(modifier = Modifier.weight(1f)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(
-                            text = if (!item.sender.isNullOrBlank()) item.sender else item.appName,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            if (isMultiSelectMode) {
+                                Icon(
+                                    imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                                    contentDescription = if (isSelected) "Selected" else "Not selected",
+                                    tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                            }
+                            Text(
+                                text = displaySender,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (!displaySender.equals(item.appName, ignoreCase = true)) {
+                                Text(
+                                    text = " • ${item.appName}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = formattedTime,
                             style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = NeutralTextTertiary,
-                            fontSize = 11.5.sp
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 11.sp
                         )
                     }
 
-                    // App identifier / conversation snippet if sender is present
-                    if (!item.sender.isNullOrBlank() && item.sender != item.appName) {
+                    if (!item.conversationName.isNullOrBlank() &&
+                        !item.conversationName.equals(displaySender, ignoreCase = true) &&
+                        !item.conversationName.equals(item.appName, ignoreCase = true)
+                    ) {
                         Text(
-                            text = item.appName,
+                            text = item.conversationName,
                             style = MaterialTheme.typography.labelSmall,
-                            color = NeutralTextTertiary,
-                            fontSize = 11.sp
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    if (item.text.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(3.dp))
+                        ClickableUrlText(
+                            text = item.text,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            linkColor = MaterialTheme.colorScheme.primary,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
 
-                // Context Menu trigger
+                // Full 48.dp touch target three-dot context menu
                 Box {
                     IconButton(
                         onClick = { showMenu = true },
-                        modifier = Modifier
-                            .size(32.dp)
-                            .testTag("more_menu_button_${item.id}")
+                        modifier = Modifier.testTag("more_menu_button_${item.id}")
                     ) {
                         Icon(
                             imageVector = Icons.Default.MoreVert,
-                            contentDescription = "Options",
-                            tint = NeutralTextTertiary,
+                            contentDescription = "Notification actions",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -640,46 +782,26 @@ fun NotificationCard(
                         onDismissRequest = { showMenu = false }
                     ) {
                         DropdownMenuItem(
-                            text = { Text("View in Full Window (Scrollable)") },
-                            leadingIcon = {
-                                Icon(Icons.Default.OpenInFull, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(18.dp))
-                            },
+                            text = { Text("View Full Details") },
+                            leadingIcon = { Icon(Icons.Default.OpenInFull, contentDescription = null, modifier = Modifier.size(18.dp)) },
                             onClick = {
                                 showMenu = false
                                 showDetailDialog = true
                             }
                         )
-
                         DropdownMenuItem(
-                            text = { Text("Filter: ${item.appName}") },
-                            leadingIcon = {
-                                Icon(Icons.Default.FilterList, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                            },
+                            text = { Text("Copy") },
+                            leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp)) },
                             onClick = {
                                 showMenu = false
-                                onFilterApp()
-                            }
-                        )
-
-                        DropdownMenuItem(
-                            text = { Text("Copy Text") },
-                            leadingIcon = {
-                                Icon(Icons.Default.ContentCopy, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                            },
-                            onClick = {
-                                showMenu = false
-                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 val content = if (item.title.isNotBlank()) "${item.title}\n${item.text}" else item.text
-                                clipboard.setPrimaryClip(ClipData.newPlainText("Notification", content))
+                                copyToClipboard(context, "Notification", content)
                                 Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
                             }
                         )
-
                         DropdownMenuItem(
                             text = { Text("Share") },
-                            leadingIcon = {
-                                Icon(Icons.Default.Share, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                            },
+                            leadingIcon = { Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp)) },
                             onClick = {
                                 showMenu = false
                                 val fullContent = if (item.title.isNotBlank()) "${item.title}\n${item.text}" else item.text
@@ -692,11 +814,49 @@ fun NotificationCard(
                                 context.startActivity(shareIntent)
                             }
                         )
-
                         DropdownMenuItem(
-                            text = { Text("Delete", color = AlertRed) },
+                            text = { Text("Filter by ${item.appName}") },
+                            leadingIcon = { Icon(Icons.Default.FilterList, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            onClick = {
+                                showMenu = false
+                                onFilterApp()
+                            }
+                        )
+                        if (!item.sender.isNullOrBlank()) {
+                            DropdownMenuItem(
+                                text = { Text("Filter by ${item.sender}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                leadingIcon = { Icon(Icons.Default.Person, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                onClick = {
+                                    showMenu = false
+                                    onFilterSender()
+                                }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("Exclude Similar") },
+                            leadingIcon = { Icon(Icons.Default.Block, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            onClick = {
+                                showMenu = false
+                                onExcludeSimilar()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Disable ${item.appName}") },
+                            leadingIcon = { Icon(Icons.Default.NotificationsOff, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            onClick = {
+                                showMenu = false
+                                onDisableApp()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
                             leadingIcon = {
-                                Icon(Icons.Default.Delete, contentDescription = null, tint = AlertRed, modifier = Modifier.size(18.dp))
+                                Icon(
+                                    Icons.Default.Delete,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             },
                             onClick = {
                                 showMenu = false
@@ -706,173 +866,11 @@ fun NotificationCard(
                     }
                 }
             }
-
-            // Notification Title (if distinct from sender and appName)
-            if (item.title.isNotBlank() && item.title != item.appName && item.title != item.sender) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = item.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            }
-
-            // Notification Content Body Text with Clickable URLs
-            if (item.text.isNotBlank()) {
-                Spacer(modifier = Modifier.height(4.dp))
-                ClickableUrlText(
-                    text = item.text,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = NeutralTextSecondary,
-                    maxLines = if (isExpanded) Int.MAX_VALUE else 3,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                if (isLongMessage && !isExpanded) {
-                    TextButton(
-                        onClick = { showDetailDialog = true },
-                        contentPadding = PaddingValues(0.dp),
-                        modifier = Modifier.height(26.dp)
-                    ) {
-                        Text(
-                            text = "View full message (scrollable) →",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = BrandBlue
-                        )
-                    }
-                }
-            }
-
-            // Meta tags footer: Policy chip, Conversation chip, Status note
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f, fill = false)
-                ) {
-                    // Retention Badge
-                    RetentionPill(policy = item.retentionType)
-
-                    // Type/Progress notes
-                    if (item.type == NotificationType.PROGRESS) {
-                        Text(
-                            text = "• First event captured",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SuccessGreen,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 11.sp
-                        )
-                    } else if (item.type == NotificationType.MESSAGING && !item.conversationName.isNullOrBlank()) {
-                        Text(
-                            text = "• ${item.conversationName}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = NeutralTextTertiary,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                // Action icons with touch target and clear icon tint
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = { showDetailDialog = true },
-                        modifier = Modifier
-                            .size(32.dp)
-                            .testTag("view_full_dialog_button_${item.id}")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.OpenInFull,
-                            contentDescription = "View full message",
-                            tint = BrandBlue,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-
-                    IconButton(
-                        onClick = {
-                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            val content = if (item.title.isNotBlank()) "${item.title}\n${item.text}" else item.text
-                            clipboard.setPrimaryClip(ClipData.newPlainText("Notification", content))
-                            Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
-                        },
-                        modifier = Modifier
-                            .size(32.dp)
-                            .testTag("copy_card_button_${item.id}")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.ContentCopy,
-                            contentDescription = "Copy text",
-                            tint = NeutralTextTertiary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-
-                    IconButton(
-                        onClick = onDelete,
-                        modifier = Modifier
-                            .size(32.dp)
-                            .testTag("delete_card_button_${item.id}")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Delete,
-                            contentDescription = "Delete record",
-                            tint = NeutralTextTertiary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-            }
         }
     }
 }
 
-@Composable
-private fun RetentionPill(policy: RecordingPolicy) {
-    val (bg, fg, border, label) = when (policy) {
-        RecordingPolicy.PERMANENT -> Quadruple(
-            BrandBlueContainer,
-            OnBrandBlueContainer,
-            BrandBlue.copy(alpha = 0.3f),
-            "Permanent"
-        )
-        RecordingPolicy.TEMPORARY -> Quadruple(
-            WarningAmberContainer,
-            WarningAmber,
-            WarningAmber.copy(alpha = 0.3f),
-            "Temporary"
-        )
-        RecordingPolicy.IGNORE -> Quadruple(
-            AlertRedContainer,
-            AlertRed,
-            AlertRed.copy(alpha = 0.3f),
-            "Ignore"
-        )
-    }
-
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(bg)
-            .border(1.dp, border, RoundedCornerShape(6.dp))
-            .padding(horizontal = 7.dp, vertical = 2.5.dp)
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            fontSize = 10.5.sp,
-            fontWeight = FontWeight.Bold,
-            color = fg
-        )
-    }
+private fun copyToClipboard(context: Context, label: String, text: String) {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
 }
-
-private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)

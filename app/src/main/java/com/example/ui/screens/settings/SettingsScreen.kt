@@ -4,9 +4,10 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,7 +20,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
@@ -29,7 +29,7 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DataObject
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.LocalCafe
@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.TableChart
+import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -53,9 +54,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,6 +72,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.repository.ThemeMode
 import com.example.domain.model.RecordingPolicy
 import com.example.ui.MainViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun SettingsScreen(
@@ -77,12 +83,88 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val currentThemeMode by viewModel.themeMode.collectAsStateWithLifecycle()
     val defaultPolicy by viewModel.defaultPolicy.collectAsStateWithLifecycle()
     val defaultRetentionHours by viewModel.defaultRetentionHours.collectAsStateWithLifecycle()
     val timelineState by viewModel.timelineState.collectAsStateWithLifecycle()
+    val exclusionRules by viewModel.allExclusionRules.collectAsStateWithLifecycle()
+    val diagnosticEntries by viewModel.diagnosticEntries.collectAsStateWithLifecycle()
+    val diagnosticSizeBytes by viewModel.diagnosticSizeBytes.collectAsStateWithLifecycle()
 
     var showClearAllDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshDiagnostics()
+    }
+
+    // SAF launcher: Save JSON backup (excludes credentials & diagnostics)
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val json = viewModel.buildBackupJson()
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(json.toByteArray(Charsets.UTF_8))
+                        } ?: throw IllegalStateException("Could not open destination file")
+                    }
+                    Toast.makeText(context, "Backup saved successfully", Toast.LENGTH_SHORT).show()
+                } catch (e: Exception) {
+                    viewModel.diagnosticsLogger.logError("BackupExport", "SAF backup write failed", e)
+                    viewModel.refreshDiagnostics()
+                    Toast.makeText(context, "Backup failed: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    // SAF launcher: Restore JSON backup with strict validation
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val rawJson = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            input.bufferedReader(Charsets.UTF_8).readText()
+                        } ?: throw IllegalStateException("Could not read selected file")
+                    }
+                    viewModel.restoreFromBackupJson(rawJson) { _, message ->
+                        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                    }
+                } catch (e: Exception) {
+                    viewModel.diagnosticsLogger.logError("BackupImport", "SAF backup read failed", e)
+                    viewModel.refreshDiagnostics()
+                    Toast.makeText(context, "Restore failed: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    // SAF launcher: Save diagnostics report
+    val exportDiagnosticsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val report = viewModel.getDiagnosticsReport()
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(report.toByteArray(Charsets.UTF_8))
+                        } ?: throw IllegalStateException("Could not open destination file")
+                    }
+                    Toast.makeText(context, "Diagnostics report saved", Toast.LENGTH_SHORT).show()
+                } catch (e: Exception) {
+                    Toast.makeText(context, "Save failed: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
 
     LazyColumn(
         modifier = modifier
@@ -92,7 +174,7 @@ fun SettingsScreen(
             .testTag("settings_screen"),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Theme & Appearance Section (Option for Light and Dark, default Light)
+        // 1. Theme & Appearance Section
         item {
             Card(
                 modifier = Modifier
@@ -107,38 +189,12 @@ fun SettingsScreen(
                     modifier = Modifier.padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            modifier = Modifier.size(36.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.Palette,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                text = "Appearance & Theme",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "Customize display theme (Default is Light)",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
+                    SectionHeader(
+                        icon = Icons.Default.Palette,
+                        title = "Appearance & Theme",
+                        subtitle = "Default is Light"
+                    )
 
-                    // 3 Theme Mode Selector Cards
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -187,7 +243,7 @@ fun SettingsScreen(
             }
         }
 
-        // Default Policy Section
+        // 2. Default Recording Policy & Retention Section
         item {
             Card(
                 modifier = Modifier
@@ -202,36 +258,11 @@ fun SettingsScreen(
                     modifier = Modifier.padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            modifier = Modifier.size(36.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.Policy,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                text = "Default Recording Policy",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "Applied to newly detected apps and chat threads",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
+                    SectionHeader(
+                        icon = Icons.Default.Policy,
+                        title = "Default Recording Policy",
+                        subtitle = "Applied to newly detected apps and chat threads"
+                    )
 
                     RecordingPolicy.entries.forEach { policy ->
                         val isSelected = defaultPolicy == policy
@@ -244,7 +275,7 @@ fun SettingsScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 RadioButton(
@@ -265,9 +296,9 @@ fun SettingsScreen(
                                     )
                                     Text(
                                         text = when (policy) {
-                                            RecordingPolicy.PERMANENT -> "Store records permanently in Room database"
-                                            RecordingPolicy.TEMPORARY -> "Expire records after specified retention period"
-                                            RecordingPolicy.IGNORE -> "Ignore notifications unless explicitly configured"
+                                            RecordingPolicy.PERMANENT -> "Store records permanently on this device"
+                                            RecordingPolicy.TEMPORARY -> "Automatically expire records after retention period"
+                                            RecordingPolicy.IGNORE -> "Ignore notifications unless explicitly enabled"
                                         },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -280,7 +311,7 @@ fun SettingsScreen(
                     if (defaultPolicy == RecordingPolicy.TEMPORARY) {
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            "Default Temporary Retention Period:",
+                            text = "Default Temporary Retention Period:",
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 13.sp,
                             color = MaterialTheme.colorScheme.onSurface
@@ -290,10 +321,10 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             listOf(
-                                24L to "1 Day",
-                                72L to "3 Days",
-                                168L to "1 Week",
-                                720L to "1 Month"
+                                24L to "1d",
+                                72L to "3d",
+                                168L to "7d",
+                                720L to "30d"
                             ).forEach { (h, label) ->
                                 val isRetentionSelected = defaultRetentionHours == h
                                 OutlinedButton(
@@ -310,7 +341,7 @@ fun SettingsScreen(
                                 ) {
                                     Text(
                                         text = label,
-                                        fontSize = 11.sp,
+                                        fontSize = 12.sp,
                                         maxLines = 1,
                                         fontWeight = if (isRetentionSelected) FontWeight.Bold else FontWeight.Normal,
                                         color = if (isRetentionSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
@@ -323,7 +354,23 @@ fun SettingsScreen(
             }
         }
 
-        // Export Data Section
+        // 3. Custom Exclusion Rules Section
+        item {
+            SettingsExclusionRulesCard(
+                rules = exclusionRules,
+                onAddRule = { pattern, matchType, pkg, desc ->
+                    viewModel.addExclusionRule(pattern, matchType, pkg, desc)
+                },
+                onToggleRule = { id, enabled ->
+                    viewModel.toggleExclusionRule(id, enabled)
+                },
+                onDeleteRule = { id ->
+                    viewModel.deleteExclusionRule(id)
+                }
+            )
+        }
+
+        // 4. Backup, Restore & Export Section (SAF)
         item {
             Card(
                 modifier = Modifier
@@ -338,34 +385,38 @@ fun SettingsScreen(
                     modifier = Modifier.padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            modifier = Modifier.size(36.dp)
+                    SectionHeader(
+                        icon = Icons.Default.Share,
+                        title = "Backup & Export (${timelineState.totalCount})",
+                        subtitle = "100% local Storage Access Framework backup & export"
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { exportBackupLauncher.launch("notification-recorder-backup.json") },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("backup_json_button")
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.Share,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
+                            Icon(Icons.Default.Upload, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Backup JSON", maxLines = 1)
                         }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                text = "Export Records (${timelineState.totalCount})",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "100% on-device export. No internet or servers required.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+
+                        OutlinedButton(
+                            onClick = { importBackupLauncher.launch(arrayOf("application/json", "text/*")) },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("restore_json_button")
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Restore JSON", maxLines = 1)
                         }
                     }
 
@@ -384,12 +435,7 @@ fun SettingsScreen(
                                 .weight(1f)
                                 .testTag("export_txt_button")
                         ) {
-                            Icon(
-                                Icons.Default.Description,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
-                            )
+                            Icon(Icons.Default.Description, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("TXT", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
                         }
@@ -405,12 +451,7 @@ fun SettingsScreen(
                                 .weight(1f)
                                 .testTag("export_csv_button")
                         ) {
-                            Icon(
-                                Icons.Default.TableChart,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
-                            )
+                            Icon(Icons.Default.TableChart, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("CSV", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
                         }
@@ -426,12 +467,7 @@ fun SettingsScreen(
                                 .weight(1f)
                                 .testTag("export_json_button")
                         ) {
-                            Icon(
-                                Icons.Default.DataObject,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
-                            )
+                            Icon(Icons.Default.DataObject, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("JSON", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
                         }
@@ -440,7 +476,18 @@ fun SettingsScreen(
             }
         }
 
-        // System Setup & Data Management Section
+        // 5. Diagnostics & Local Logs Section
+        item {
+            SettingsDiagnosticsCard(
+                entries = diagnosticEntries,
+                logSizeBytes = diagnosticSizeBytes,
+                onBuildReport = { viewModel.getDiagnosticsReport() },
+                onSaveReportSaf = { exportDiagnosticsLauncher.launch("diagnostics-report.txt") },
+                onClearLogs = { viewModel.clearDiagnostics() }
+            )
+        }
+
+        // 6. System Setup & Data Management Section
         item {
             Card(
                 modifier = Modifier
@@ -508,12 +555,12 @@ fun SettingsScreen(
             }
         }
 
-        // About & Support Section
+        // 7. About Section (reads actual app name and versionName from PackageManager)
         item {
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("about_support_card"),
+                    .testTag("about_settings_card"),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 shape = RoundedCornerShape(16.dp),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
@@ -521,38 +568,13 @@ fun SettingsScreen(
             ) {
                 Column(
                     modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            modifier = Modifier.size(36.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.Info,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                text = "About & Support",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "Recal • Private Notification Recorder v1.0.0",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
+                    SectionHeader(
+                        icon = Icons.Default.Info,
+                        title = "About",
+                        subtitle = "${viewModel.appDisplayName} • v${viewModel.appVersionName}"
+                    )
 
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -562,7 +584,7 @@ fun SettingsScreen(
                     ) {
                         Column(
                             modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
@@ -580,15 +602,38 @@ fun SettingsScreen(
                                 )
                             }
                             Text(
-                                text = "Never misses incoming notifications or deleted messages across WhatsApp, Telegram, Messenger, and all installed apps. No ads, no cloud tracking, and zero telemetry.",
+                                text = "Stores recorded notifications locally on your device using Room. No ads, no internet permission, and zero telemetry.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 lineHeight = 18.sp
                             )
                         }
                     }
+                }
+            }
+        }
 
-                    // Support / Ko-fi Donation Action
+        // 8. Support Card (exact required copy)
+        item {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("support_card"),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.5.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    SectionHeader(
+                        icon = Icons.Default.LocalCafe,
+                        title = "Support",
+                        subtitle = "Found this useful? A coffee goes a long way ☕"
+                    )
+
                     Button(
                         onClick = {
                             try {
@@ -596,12 +641,16 @@ fun SettingsScreen(
                                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                 }
                                 context.startActivity(intent)
-                            } catch (e: Exception) {
-                                Toast.makeText(context, "Could not open browser: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
+                            } catch (_: Exception) {
+                                Toast.makeText(
+                                    context,
+                                    "No browser available to open https://ko-fi.com/P5P21ZQGK2",
+                                    Toast.LENGTH_LONG
+                                ).show()
                             }
                         },
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFFFF5E5B) // Ko-fi signature warm coral color
+                            containerColor = MaterialTheme.colorScheme.primary
                         ),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
@@ -611,22 +660,22 @@ fun SettingsScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Default.LocalCafe,
-                            contentDescription = "Support Coffee",
-                            tint = Color.White,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimary,
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Buy Me a Coffee ☕",
+                            text = "Buy Me a Coffee",
                             fontWeight = FontWeight.Bold,
                             fontSize = 14.sp,
-                            color = Color.White
+                            color = MaterialTheme.colorScheme.onPrimary
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                             contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.8f),
+                            tint = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f),
                             modifier = Modifier.size(16.dp)
                         )
                     }
@@ -663,6 +712,44 @@ fun SettingsScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun SectionHeader(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = MaterialTheme.colorScheme.primaryContainer,
+            modifier = Modifier.size(36.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Column {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
 

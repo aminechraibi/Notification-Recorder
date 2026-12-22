@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -64,6 +65,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -73,6 +75,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.TabRowDefaults
@@ -82,6 +85,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -93,6 +98,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -106,6 +112,9 @@ import com.example.domain.model.ChatPolicy
 import com.example.domain.model.NotificationItem
 import com.example.domain.model.RecordingPolicy
 import com.example.ui.MainViewModel
+import com.example.ui.theme.OnWarningAmberContainer
+import com.example.ui.theme.WarningAmber
+import com.example.ui.theme.WarningAmberContainer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -136,7 +145,8 @@ data class ConversationGroupItem(
 @Composable
 fun AppsScreen(
     viewModel: MainViewModel,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onDetailScreenChanged: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val timelineState by viewModel.timelineState.collectAsStateWithLifecycle()
@@ -150,6 +160,14 @@ fun AppsScreen(
     var filterOnlyFavorites by remember { mutableStateOf(false) }
     var selectedAppPackage by remember { mutableStateOf<String?>(null) }
     var selectedConversationKey by remember { mutableStateOf<String?>(null) }
+
+    val isInDetailScreen = selectedConversationKey != null || selectedAppPackage != null
+    LaunchedEffect(isInDetailScreen) {
+        onDetailScreenChanged(isInDetailScreen)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onDetailScreenChanged(false) }
+    }
 
     var appPolicyDialogTarget by remember { mutableStateOf<AppGroupItem?>(null) }
     var chatPolicyDialogTarget by remember { mutableStateOf<ConversationGroupItem?>(null) }
@@ -271,13 +289,12 @@ fun AppsScreen(
             // Header Search & Filter
             Surface(
                 color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
-                shape = RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp),
+                shadowElevation = 0.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedTextField(
                         value = searchQuery,
@@ -289,7 +306,9 @@ fun AppsScreen(
                             Text(
                                 text = "Search recorded apps...",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         },
                         leadingIcon = {
@@ -312,81 +331,103 @@ fun AppsScreen(
                         )
                     )
 
-                    // Stats and quick filter bar
+                    val isDarkTheme = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+                    val pinnedSelectedBg = if (isDarkTheme) Color(0xFF451A03) else WarningAmberContainer
+                    val pinnedSelectedFg = if (isDarkTheme) Color(0xFFFDE68A) else OnWarningAmberContainer
+                    val pinnedBorder = if (isDarkTheme) Color(0xFFD97706) else WarningAmber
+
+                    // Clean filter chips row
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Surface(
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Default.Apps, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
+                        FilterChip(
+                            selected = !filterOnlyFavorites,
+                            onClick = { filterOnlyFavorites = false },
+                            label = {
                                 Text(
-                                    text = "${appGroups.size} Apps",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    text = "All (${appGroups.size})",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    fontWeight = if (!filterOnlyFavorites) FontWeight.SemiBold else FontWeight.Medium
                                 )
-                            }
-                        }
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = !filterOnlyFavorites,
+                                borderColor = MaterialTheme.colorScheme.outline,
+                                selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                            )
+                        )
 
                         FilterChip(
                             selected = filterOnlyFavorites,
                             onClick = { filterOnlyFavorites = !filterOnlyFavorites },
                             label = {
                                 Text(
-                                    text = if (totalFavorites > 0) "★ Pinned ($totalFavorites)" else "★ Favorites",
-                                    fontSize = 12.sp,
-                                    fontWeight = if (filterOnlyFavorites) FontWeight.Bold else FontWeight.Medium
+                                    text = if (totalFavorites > 0) "Pinned ($totalFavorites)" else "Pinned",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    fontWeight = if (filterOnlyFavorites) FontWeight.SemiBold else FontWeight.Medium
                                 )
                             },
                             leadingIcon = {
                                 Icon(
                                     imageVector = if (filterOnlyFavorites) Icons.Default.Star else Icons.Default.StarBorder,
                                     contentDescription = null,
-                                    tint = if (filterOnlyFavorites) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint = if (filterOnlyFavorites) pinnedBorder else MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(16.dp)
                                 )
                             },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = Color(0xFFFFFBEB),
-                                selectedLabelColor = Color(0xFF92400E),
-                                selectedLeadingIconColor = Color(0xFFF59E0B)
+                                selectedContainerColor = pinnedSelectedBg,
+                                selectedLabelColor = pinnedSelectedFg,
+                                selectedLeadingIconColor = pinnedBorder
                             ),
                             border = FilterChipDefaults.filterChipBorder(
                                 enabled = true,
                                 selected = filterOnlyFavorites,
-                                borderColor = if (filterOnlyFavorites) Color(0xFFF59E0B) else MaterialTheme.colorScheme.outline
+                                borderColor = MaterialTheme.colorScheme.outline,
+                                selectedBorderColor = pinnedBorder
                             ),
                             modifier = Modifier.testTag("filter_favorites_chip")
                         )
 
-                        OutlinedButton(
+                        Spacer(modifier = Modifier.weight(1f))
+
+                        TextButton(
                             onClick = {
                                 viewModel.loadDemoData()
                                 Toast.makeText(context, "Loaded sample WhatsApp & social chats", Toast.LENGTH_SHORT).show()
                             },
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                             modifier = Modifier.testTag("apps_header_demo_button")
                         ) {
-                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
+                            Icon(
+                                Icons.Default.AutoAwesome,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Demo Chats", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+                            Text(
+                                text = "Demo",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
                     }
                 }
             }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), thickness = 1.dp)
 
             // Apps List
             if (filteredAppGroups.isEmpty()) {
@@ -401,7 +442,7 @@ fun AppsScreen(
                         shape = RoundedCornerShape(20.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
                     ) {
                         Column(
                             modifier = Modifier.padding(24.dp),
@@ -425,7 +466,7 @@ fun AppsScreen(
 
                             Text(
                                 text = if (searchQuery.isNotBlank()) "No matching apps found"
-                                else if (filterOnlyFavorites) "No pinned favorite apps yet"
+                                else if (filterOnlyFavorites) "No pinned apps yet"
                                 else "No Apps Recorded Yet",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
@@ -453,7 +494,7 @@ fun AppsScreen(
                             ) {
                                 Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("✨ Load Sample WhatsApp & Social Chats")
+                                Text("Load Sample Chats", maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -523,6 +564,16 @@ private fun AppGroupCard(
     onClearHistory: () -> Unit
 ) {
     var showMenu by remember { mutableStateOf(false) }
+    val isDarkTheme = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val amberAccent = if (isDarkTheme) Color(0xFFFBBF24) else WarningAmber
+    val amberContainer = if (isDarkTheme) Color(0xFF451A03) else WarningAmberContainer
+    val amberOnContainer = if (isDarkTheme) Color(0xFFFDE68A) else OnWarningAmberContainer
+    val summaryText = buildString {
+        append(if (app.count == 1) "1 notification" else "${app.count} notifications")
+        if (app.chatCount > 0) {
+            append(if (app.chatCount == 1) " • 1 chat" else " • ${app.chatCount} chats")
+        }
+    }
 
     Card(
         onClick = onClick,
@@ -530,22 +581,19 @@ private fun AppGroupCard(
             .fillMaxWidth()
             .testTag("app_item_${app.packageName}"),
         colors = CardDefaults.cardColors(
-            containerColor = if (app.isFavorite) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-            else MaterialTheme.colorScheme.surface
+            containerColor = MaterialTheme.colorScheme.surface
         ),
         shape = RoundedCornerShape(16.dp),
         border = BorderStroke(
-            1.dp,
-            if (app.isFavorite) Color(0xFFF59E0B).copy(alpha = 0.6f)
-            else MaterialTheme.colorScheme.outline
+            width = if (app.isFavorite) 1.5.dp else 1.dp,
+            color = if (app.isFavorite) amberAccent.copy(alpha = 0.7f) else MaterialTheme.colorScheme.outline
         ),
-        elevation = CardDefaults.cardElevation(
-            defaultElevation = if (app.isFavorite) 3.dp else 1.5.dp,
-            pressedElevation = 4.dp
-        )
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp, pressedElevation = 0.dp)
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
@@ -554,14 +602,14 @@ private fun AppGroupCard(
             ) {
                 Surface(
                     shape = CircleShape,
-                    color = if (app.isFavorite) Color(0xFFFEF3C7) else MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.size(42.dp)
+                    color = if (app.isFavorite) amberContainer else MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.size(44.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Text(
                             text = app.appName.take(1).uppercase(),
                             fontWeight = FontWeight.Bold,
-                            color = if (app.isFavorite) Color(0xFF92400E) else MaterialTheme.colorScheme.onPrimaryContainer,
+                            color = if (app.isFavorite) amberOnContainer else MaterialTheme.colorScheme.onPrimaryContainer,
                             fontSize = 18.sp
                         )
                     }
@@ -569,70 +617,44 @@ private fun AppGroupCard(
 
                 Spacer(modifier = Modifier.width(12.dp))
 
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = app.appName,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (app.isFavorite) {
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = Color(0xFFFEF3C7),
-                                border = BorderStroke(1.dp, Color(0xFFF59E0B))
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        Icons.Default.Star,
-                                        contentDescription = null,
-                                        tint = Color(0xFFF59E0B),
-                                        modifier = Modifier.size(11.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(2.dp))
-                                    Text(
-                                        text = "PINNED",
-                                        fontSize = 9.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color(0xFF92400E)
-                                    )
-                                }
-                            }
-                        }
-                    }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
                     Text(
-                        text = app.packageName,
-                        style = MaterialTheme.typography.labelSmall,
+                        text = app.appName,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = summaryText,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                IconButton(
-                    onClick = onToggleFavorite,
-                    modifier = Modifier.size(36.dp)
-                ) {
+                IconButton(onClick = onToggleFavorite) {
                     Icon(
                         imageVector = if (app.isFavorite) Icons.Default.Star else Icons.Default.StarBorder,
                         contentDescription = if (app.isFavorite) "Unpin from Top" else "Pin to Top",
-                        tint = if (app.isFavorite) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                        tint = if (app.isFavorite) amberAccent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
                         modifier = Modifier.size(20.dp)
                     )
                 }
 
-                PolicyChip(policy = app.policy, hours = app.retentionHours)
-
                 Box {
                     IconButton(onClick = { showMenu = true }) {
-                        Icon(Icons.Default.MoreVert, contentDescription = "Options", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(
+                            Icons.Default.MoreVert,
+                            contentDescription = "Options",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                     DropdownMenu(
                         expanded = showMenu,
@@ -648,7 +670,7 @@ private fun AppGroupCard(
                                 Icon(
                                     imageVector = if (app.isFavorite) Icons.Default.StarBorder else Icons.Default.Star,
                                     contentDescription = null,
-                                    tint = Color(0xFFF59E0B)
+                                    tint = amberAccent
                                 )
                             }
                         )
@@ -672,66 +694,69 @@ private fun AppGroupCard(
                 }
             }
 
-            // Sub Stats
+            HorizontalDivider(
+                modifier = Modifier.padding(end = 12.dp),
+                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
+                thickness = 1.dp
+            )
+
+            // Footer Metadata Row
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = 12.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            Icons.Default.Notifications,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "${app.count} Notifications",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    if (app.chatCount > 0) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (app.isFavorite) {
                         Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f)
+                            shape = RoundedCornerShape(6.dp),
+                            color = amberContainer,
+                            border = BorderStroke(1.dp, amberAccent.copy(alpha = 0.55f))
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
-                                    Icons.AutoMirrored.Filled.Chat,
+                                    Icons.Default.PushPin,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.tertiary,
-                                    modifier = Modifier.size(14.dp)
+                                    tint = amberOnContainer,
+                                    modifier = Modifier.size(11.dp)
                                 )
-                                Spacer(modifier = Modifier.width(4.dp))
+                                Spacer(modifier = Modifier.width(3.dp))
                                 Text(
-                                    text = "${app.chatCount} Chats Inside",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.tertiary
+                                    text = "Pinned",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = amberOnContainer,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
                     }
+
+                    PolicyChip(policy = app.policy, hours = app.retentionHours)
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = "View App",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Medium
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false
                     )
                     Spacer(modifier = Modifier.width(2.dp))
                     Icon(
                         Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = "View Details",
+                        contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(16.dp)
                     )
@@ -749,7 +774,7 @@ private fun ConversationCard(
     onClearHistory: () -> Unit
 ) {
     var showMenu by remember { mutableStateOf(false) }
-    val timeFormat = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault())
+    val timeFormat = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
     val timeStr = timeFormat.format(Date(item.latestTimestamp))
 
     Card(
@@ -760,11 +785,13 @@ private fun ConversationCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         shape = RoundedCornerShape(16.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.5.dp, pressedElevation = 3.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp, pressedElevation = 0.dp)
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -772,44 +799,50 @@ private fun ConversationCard(
             ) {
                 Surface(
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    color = MaterialTheme.colorScheme.primaryContainer,
                     modifier = Modifier.size(42.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Text(
                             text = item.conversationName.take(1).uppercase(),
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            fontSize = 18.sp
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            fontSize = 17.sp
                         )
                     }
                 }
 
                 Spacer(modifier = Modifier.width(12.dp))
 
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
                     Text(
                         text = item.conversationName,
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${item.appName} • ${item.count} messages",
-                        style = MaterialTheme.typography.labelSmall,
+                        text = "${if (item.count == 1) "1 message" else "${item.count} messages"} • $timeStr",
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                PolicyChip(policy = item.policy, hours = item.retentionHours)
-
                 Box {
                     IconButton(onClick = { showMenu = true }) {
-                        Icon(Icons.Default.MoreVert, contentDescription = "Options", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(
+                            Icons.Default.MoreVert,
+                            contentDescription = "Options",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                     DropdownMenu(
                         expanded = showMenu,
@@ -846,23 +879,46 @@ private fun ConversationCard(
             // Latest Message Snippet
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                modifier = Modifier.fillMaxWidth()
+                color = MaterialTheme.colorScheme.background,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = 12.dp)
             ) {
-                Column(modifier = Modifier.padding(10.dp)) {
+                Text(
+                    text = item.latestMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                PolicyChip(policy = item.policy, hours = item.retentionHours)
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = item.latestMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
+                        text = "Open chat",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Latest: $timeStr",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 10.sp
+                    Spacer(modifier = Modifier.width(2.dp))
+                    Icon(
+                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }
@@ -924,10 +980,19 @@ private fun AppDetailView(
             .background(MaterialTheme.colorScheme.background)
             .testTag("app_detail_view")
     ) {
-        // Top App Bar
+        // Top App Bar (zero insets since outer Scaffold already pads status bar)
+        val policyShortLabel = when (policy) {
+            RecordingPolicy.PERMANENT -> "Permanent"
+            RecordingPolicy.TEMPORARY -> "Temp (${formatHours(retentionHours)})"
+            RecordingPolicy.IGNORE -> "Ignored"
+        }
         TopAppBar(
+            windowInsets = WindowInsets(0, 0, 0, 0),
             title = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Surface(
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.primaryContainer,
@@ -943,7 +1008,11 @@ private fun AppDetailView(
                         }
                     }
                     Spacer(modifier = Modifier.width(10.dp))
-                    Column {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onEditPolicy() }
+                    ) {
                         Text(
                             text = appName,
                             style = MaterialTheme.typography.titleMedium,
@@ -953,7 +1022,7 @@ private fun AppDetailView(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = packageName,
+                            text = "${notifications.size} alerts • ${conversations.size} chats • $policyShortLabel",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -968,6 +1037,8 @@ private fun AppDetailView(
                 }
             },
             actions = {
+                val isDarkTheme = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+                val amberAccent = if (isDarkTheme) Color(0xFFFBBF24) else WarningAmber
                 IconButton(
                     onClick = {
                         viewModel.toggleFavoriteApp(packageName)
@@ -979,10 +1050,9 @@ private fun AppDetailView(
                     Icon(
                         imageVector = if (isFav) Icons.Default.Star else Icons.Default.StarBorder,
                         contentDescription = if (isFav) "Unpin from Top" else "Pin to Top",
-                        tint = if (isFav) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = if (isFav) amberAccent else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                PolicyChip(policy = policy, hours = retentionHours)
                 Box {
                     IconButton(onClick = { showMenu = true }) {
                         Icon(Icons.Default.MoreVert, contentDescription = "Options", tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1003,7 +1073,7 @@ private fun AppDetailView(
                                 Icon(
                                     imageVector = if (isFav) Icons.Default.StarBorder else Icons.Default.Star,
                                     contentDescription = null,
-                                    tint = Color(0xFFF59E0B)
+                                    tint = amberAccent
                                 )
                             }
                         )
@@ -1059,69 +1129,9 @@ private fun AppDetailView(
             )
         )
 
-        // Stat Banners Header
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Surface(
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            text = "${notifications.size}",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = "Total Notifications",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), thickness = 1.dp)
 
-                Surface(
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            text = "${conversations.size}",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.tertiary
-                        )
-                        Text(
-                            text = "Chat Threads",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-        }
-
-        // Sub Tabs: Notifications & Chats
+        // Compact single-line Tabs: Notifications & Chats
         TabRow(
             selectedTabIndex = detailTab,
             containerColor = MaterialTheme.colorScheme.surface,
@@ -1136,50 +1146,65 @@ private fun AppDetailView(
             Tab(
                 selected = detailTab == 0,
                 onClick = { detailTab = 0 },
-                text = {
-                    Text(
-                        "Notifications (${filteredNotifications.size})",
-                        fontWeight = if (detailTab == 0) FontWeight.Bold else FontWeight.Medium,
-                        color = if (detailTab == 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                },
-                icon = {
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("tab_app_notifications")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     Icon(
                         Icons.Default.Notifications,
                         contentDescription = null,
-                        tint = if (detailTab == 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = if (detailTab == 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
                     )
-                },
-                modifier = Modifier.testTag("tab_app_notifications")
-            )
+                    Text(
+                        text = "Notifications (${filteredNotifications.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (detailTab == 0) FontWeight.Bold else FontWeight.Medium,
+                        color = if (detailTab == 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
             Tab(
                 selected = detailTab == 1,
                 onClick = { detailTab = 1 },
-                text = {
-                    Text(
-                        "Chats (${filteredConversations.size})",
-                        fontWeight = if (detailTab == 1) FontWeight.Bold else FontWeight.Medium,
-                        color = if (detailTab == 1) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                },
-                icon = {
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("tab_app_chats")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     Icon(
                         Icons.AutoMirrored.Filled.Chat,
                         contentDescription = null,
-                        tint = if (detailTab == 1) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = if (detailTab == 1) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
                     )
-                },
-                modifier = Modifier.testTag("tab_app_chats")
-            )
+                    Text(
+                        text = "Chats (${filteredConversations.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (detailTab == 1) FontWeight.Bold else FontWeight.Medium,
+                        color = if (detailTab == 1) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
         }
 
-        // Search & Sort Bar
+        // Compact Search & Sort Bar
         Surface(
             color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1460,26 +1485,39 @@ private fun ChatThreadDetailView(
             .background(MaterialTheme.colorScheme.background)
             .testTag("chat_thread_detail_view")
     ) {
-        // Top App Bar
+        // Top App Bar (zero insets since outer Scaffold already pads status bar)
+        val chatPolicyShort = when (policy) {
+            RecordingPolicy.PERMANENT -> "Permanent"
+            RecordingPolicy.TEMPORARY -> "Temp (${formatHours(retentionHours)})"
+            RecordingPolicy.IGNORE -> "Ignored"
+        }
         TopAppBar(
+            windowInsets = WindowInsets(0, 0, 0, 0),
             title = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Surface(
                         shape = CircleShape,
-                        color = MaterialTheme.colorScheme.tertiaryContainer,
-                        modifier = Modifier.size(38.dp)
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.size(36.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Text(
                                 text = convName.take(1).uppercase(),
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                fontSize = 16.sp
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                fontSize = 15.sp
                             )
                         }
                     }
                     Spacer(modifier = Modifier.width(10.dp))
-                    Column {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onEditPolicy() }
+                    ) {
                         Text(
                             text = convName,
                             style = MaterialTheme.typography.titleMedium,
@@ -1489,7 +1527,7 @@ private fun ChatThreadDetailView(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "$appName • ${notifications.size} messages",
+                            text = "$appName • ${notifications.size} msgs • $chatPolicyShort",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -1504,7 +1542,6 @@ private fun ChatThreadDetailView(
                 }
             },
             actions = {
-                PolicyChip(policy = policy, hours = retentionHours)
                 Box {
                     IconButton(onClick = { showMenu = true }) {
                         Icon(Icons.Default.MoreVert, contentDescription = "Options", tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1574,13 +1611,14 @@ private fun ChatThreadDetailView(
             )
         )
 
-        // In-chat Search & Options Toolbar
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), thickness = 1.dp)
+
+        // Compact In-chat Search & Options Toolbar
         Surface(
             color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1832,16 +1870,18 @@ private fun ChatMessageBubble(
             .testTag("message_bubble_${item.id}"),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(
-            containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+            containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer
             else MaterialTheme.colorScheme.surface
         ),
         border = BorderStroke(
-            width = if (isSelected) 2.dp else 1.dp,
+            width = if (isSelected) 1.5.dp else 1.dp,
             color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
         ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp, pressedElevation = 2.5.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp, pressedElevation = 0.dp)
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Column(
+            modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 12.dp)
+        ) {
             // Header Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1862,142 +1902,107 @@ private fun ChatMessageBubble(
                         Spacer(modifier = Modifier.width(8.dp))
                     }
 
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        modifier = Modifier.padding(end = 8.dp)
-                    ) {
-                        Text(
-                            text = senderName,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    Text(
+                        text = senderName,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+
+                    Spacer(modifier = Modifier.width(8.dp))
 
                     Text(
                         text = timeStr,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 11.sp
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
 
-                // Quick Action Buttons & Menu
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = { showDetailDialog = true },
-                        modifier = Modifier.size(30.dp)
-                    ) {
+                Box {
+                    IconButton(onClick = { showBubbleMenu = true }) {
                         Icon(
-                            imageVector = Icons.Default.OpenInFull,
-                            contentDescription = "View full message",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    }
-
-                    IconButton(onClick = onCopy, modifier = Modifier.size(30.dp)) {
-                        Icon(
-                            Icons.Default.ContentCopy,
-                            contentDescription = "Copy message",
+                            Icons.Default.MoreVert,
+                            contentDescription = "More options",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
 
-                    Box {
-                        IconButton(
-                            onClick = { showBubbleMenu = true },
-                            modifier = Modifier.size(30.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.MoreVert,
-                                contentDescription = "More options",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
+                    DropdownMenu(
+                        expanded = showBubbleMenu,
+                        onDismissRequest = { showBubbleMenu = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("View Full Message") },
+                            leadingIcon = {
+                                Icon(Icons.Default.OpenInFull, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                showBubbleMenu = false
+                                showDetailDialog = true
+                            }
+                        )
 
-                        DropdownMenu(
-                            expanded = showBubbleMenu,
-                            onDismissRequest = { showBubbleMenu = false }
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("View in Full Window (Scrollable)") },
-                                leadingIcon = {
-                                    Icon(Icons.Default.OpenInFull, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                                },
-                                onClick = {
-                                    showBubbleMenu = false
-                                    showDetailDialog = true
-                                }
-                            )
+                        DropdownMenuItem(
+                            text = { Text("Copy Text") },
+                            leadingIcon = {
+                                Icon(Icons.Default.ContentCopy, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                showBubbleMenu = false
+                                onCopy()
+                            }
+                        )
 
-                            DropdownMenuItem(
-                                text = { Text("Copy Text") },
-                                leadingIcon = {
-                                    Icon(Icons.Default.ContentCopy, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                                },
-                                onClick = {
-                                    showBubbleMenu = false
-                                    onCopy()
-                                }
-                            )
+                        DropdownMenuItem(
+                            text = { Text("Share") },
+                            leadingIcon = {
+                                Icon(Icons.Default.Share, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                showBubbleMenu = false
+                                onShare()
+                            }
+                        )
 
-                            DropdownMenuItem(
-                                text = { Text("Share") },
-                                leadingIcon = {
-                                    Icon(Icons.Default.Share, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                                },
-                                onClick = {
-                                    showBubbleMenu = false
-                                    onShare()
-                                }
-                            )
-
-                            DropdownMenuItem(
-                                text = { Text("Delete Message", color = MaterialTheme.colorScheme.error) },
-                                leadingIcon = {
-                                    Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
-                                },
-                                onClick = {
-                                    showBubbleMenu = false
-                                    onDelete()
-                                }
-                            )
-                        }
+                        DropdownMenuItem(
+                            text = { Text("Delete Message", color = MaterialTheme.colorScheme.error) },
+                            leadingIcon = {
+                                Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                showBubbleMenu = false
+                                onDelete()
+                            }
+                        )
                     }
                 }
             }
-
-            Spacer(modifier = Modifier.height(6.dp))
 
             // Message Body with Clickable URLs
             ClickableUrlText(
                 text = item.text,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = 10.dp)
             )
 
             if (isLongMessage) {
-                Spacer(modifier = Modifier.height(4.dp))
-                TextButton(
-                    onClick = { showDetailDialog = true },
-                    contentPadding = PaddingValues(0.dp),
-                    modifier = Modifier.height(24.dp)
-                ) {
-                    Text(
-                        text = "View full message (scrollable) →",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Tap to view full message",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary
+                )
             }
         }
     }
@@ -2017,7 +2022,7 @@ private fun AppNotificationDetailCard(
     var showDetailDialog by remember { mutableStateOf(false) }
     var showCardMenu by remember { mutableStateOf(false) }
 
-    val timeFormat = SimpleDateFormat("MMM d, HH:mm:ss", Locale.getDefault())
+    val timeFormat = remember { SimpleDateFormat("MMM d, HH:mm:ss", Locale.getDefault()) }
     val timeStr = timeFormat.format(Date(item.timestamp))
     val isLongMessage = remember(item.text) { item.text.length > 90 || item.text.contains("\n") }
 
@@ -2039,19 +2044,19 @@ private fun AppNotificationDetailCard(
             )
             .testTag("app_notification_card_${item.id}"),
         colors = CardDefaults.cardColors(
-            containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+            containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer
             else MaterialTheme.colorScheme.surface
         ),
         shape = RoundedCornerShape(14.dp),
         border = BorderStroke(
-            width = if (isSelected) 2.dp else 1.dp,
+            width = if (isSelected) 1.5.dp else 1.dp,
             color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
         ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp, pressedElevation = 2.5.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp, pressedElevation = 0.dp)
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -2075,91 +2080,75 @@ private fun AppNotificationDetailCard(
                     Text(
                         text = item.title,
                         style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = timeStr,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 11.sp
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        softWrap = false
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
+                }
 
-                    IconButton(
-                        onClick = { showDetailDialog = true },
-                        modifier = Modifier.size(28.dp)
+                Box {
+                    IconButton(onClick = { showCardMenu = true }) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "Options", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                    }
+
+                    DropdownMenu(
+                        expanded = showCardMenu,
+                        onDismissRequest = { showCardMenu = false }
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.OpenInFull,
-                            contentDescription = "View full dialog",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(15.dp)
+                        DropdownMenuItem(
+                            text = { Text("View Full Message") },
+                            leadingIcon = {
+                                Icon(Icons.Default.OpenInFull, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                showCardMenu = false
+                                showDetailDialog = true
+                            }
                         )
-                    }
 
-                    IconButton(onClick = onCopy, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Default.ContentCopy, contentDescription = "Copy", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(15.dp))
-                    }
+                        DropdownMenuItem(
+                            text = { Text("Copy Notification") },
+                            leadingIcon = {
+                                Icon(Icons.Default.ContentCopy, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                showCardMenu = false
+                                onCopy()
+                            }
+                        )
 
-                    Box {
-                        IconButton(onClick = { showCardMenu = true }, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Default.MoreVert, contentDescription = "Options", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(15.dp))
-                        }
+                        DropdownMenuItem(
+                            text = { Text("Share") },
+                            leadingIcon = {
+                                Icon(Icons.Default.Share, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                showCardMenu = false
+                                onShare()
+                            }
+                        )
 
-                        DropdownMenu(
-                            expanded = showCardMenu,
-                            onDismissRequest = { showCardMenu = false }
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("View in Full Window (Scrollable)") },
-                                leadingIcon = {
-                                    Icon(Icons.Default.OpenInFull, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                                },
-                                onClick = {
-                                    showCardMenu = false
-                                    showDetailDialog = true
-                                }
-                            )
-
-                            DropdownMenuItem(
-                                text = { Text("Copy Notification") },
-                                leadingIcon = {
-                                    Icon(Icons.Default.ContentCopy, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                                },
-                                onClick = {
-                                    showCardMenu = false
-                                    onCopy()
-                                }
-                            )
-
-                            DropdownMenuItem(
-                                text = { Text("Share") },
-                                leadingIcon = {
-                                    Icon(Icons.Default.Share, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                                },
-                                onClick = {
-                                    showCardMenu = false
-                                    onShare()
-                                }
-                            )
-
-                            DropdownMenuItem(
-                                text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                                leadingIcon = {
-                                    Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
-                                },
-                                onClick = {
-                                    showCardMenu = false
-                                    onDelete()
-                                }
-                            )
-                        }
+                        DropdownMenuItem(
+                            text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                            leadingIcon = {
+                                Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                showCardMenu = false
+                                onDelete()
+                            }
+                        )
                     }
                 }
             }
@@ -2169,22 +2158,19 @@ private fun AppNotificationDetailCard(
                     text = item.text,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(end = 10.dp)
                 )
 
                 if (isLongMessage) {
-                    TextButton(
-                        onClick = { showDetailDialog = true },
-                        contentPadding = PaddingValues(0.dp),
-                        modifier = Modifier.height(24.dp)
-                    ) {
-                        Text(
-                            text = "View full message (scrollable) →",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Tap to view full message",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 }
             }
         }
@@ -2197,19 +2183,19 @@ private fun PolicyChip(policy: RecordingPolicy, hours: Long) {
         RecordingPolicy.PERMANENT -> Quadruple(
             MaterialTheme.colorScheme.primaryContainer,
             MaterialTheme.colorScheme.onPrimaryContainer,
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.3f),
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
             "Permanent"
         )
         RecordingPolicy.TEMPORARY -> Quadruple(
             MaterialTheme.colorScheme.tertiaryContainer,
             MaterialTheme.colorScheme.onTertiaryContainer,
-            MaterialTheme.colorScheme.tertiary.copy(alpha = 0.3f),
+            MaterialTheme.colorScheme.tertiary.copy(alpha = 0.25f),
             "Temp (${formatHours(hours)})"
         )
         RecordingPolicy.IGNORE -> Quadruple(
             MaterialTheme.colorScheme.errorContainer,
             MaterialTheme.colorScheme.onErrorContainer,
-            MaterialTheme.colorScheme.error.copy(alpha = 0.3f),
+            MaterialTheme.colorScheme.error.copy(alpha = 0.25f),
             "Ignore"
         )
     }
@@ -2224,9 +2210,11 @@ private fun PolicyChip(policy: RecordingPolicy, hours: Long) {
         Text(
             text = text,
             style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
+            fontWeight = FontWeight.SemiBold,
             fontSize = 11.sp,
-            color = fg
+            color = fg,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }

@@ -18,11 +18,17 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+import com.example.data.local.entity.ExclusionRuleEntity
+import com.example.domain.model.ExclusionMatchType
+import com.example.domain.model.ExclusionRule
+import kotlinx.coroutines.flow.first
+
 class NotificationRepository(private val database: AppDatabase) {
 
     private val notificationDao = database.notificationDao()
     private val policyDao = database.policyDao()
     private val captureGapDao = database.captureGapDao()
+    private val exclusionRuleDao = database.exclusionRuleDao()
 
     val allNotifications: Flow<List<NotificationItem>> = notificationDao.getAllNotifications()
         .map { list -> list.map { it.toDomain() } }
@@ -38,6 +44,9 @@ class NotificationRepository(private val database: AppDatabase) {
         .map { list -> list.map { it.toDomain() } }
 
     val allChatPolicies: Flow<List<ChatPolicy>> = policyDao.getAllChatPolicies()
+        .map { list -> list.map { it.toDomain() } }
+
+    val allExclusionRules: Flow<List<ExclusionRule>> = exclusionRuleDao.observeAllRules()
         .map { list -> list.map { it.toDomain() } }
 
     val allGaps: Flow<List<CaptureGap>> = captureGapDao.getAllGaps()
@@ -68,8 +77,35 @@ class NotificationRepository(private val database: AppDatabase) {
         return notificationDao.getNotificationCount()
     }
 
+    suspend fun getAllNotificationsOnce(): List<NotificationItem> {
+        return notificationDao.getAllNotifications().first().map { it.toDomain() }
+    }
+
+    suspend fun getAllAppPoliciesOnce(): List<AppPolicy> {
+        return policyDao.getAllAppPolicies().first().map { it.toDomain() }
+    }
+
+    suspend fun getAllChatPoliciesOnce(): List<ChatPolicy> {
+        return policyDao.getAllChatPolicies().first().map { it.toDomain() }
+    }
+
+    suspend fun getAllExclusionRulesOnce(): List<ExclusionRule> {
+        return exclusionRuleDao.getAllRules().map { it.toDomain() }
+    }
+
     suspend fun insertNotification(item: NotificationItem): Long {
         return notificationDao.insertNotification(NotificationEntity.fromDomain(item))
+    }
+
+    suspend fun insertNotificationsIfMissing(items: List<NotificationItem>): Int {
+        var added = 0
+        for (item in items) {
+            if (notificationDao.findByFingerprint(item.fingerprint) == null) {
+                notificationDao.insertNotification(NotificationEntity.fromDomain(item.copy(id = 0)))
+                added++
+            }
+        }
+        return added
     }
 
     suspend fun deleteById(id: Long): Int {
@@ -133,6 +169,36 @@ class NotificationRepository(private val database: AppDatabase) {
 
     suspend fun deleteChatPolicy(id: String) {
         policyDao.deleteChatPolicy(id)
+    }
+
+    suspend fun addExclusionRule(
+        pattern: String,
+        matchType: ExclusionMatchType,
+        packageName: String? = null,
+        description: String = "",
+        isEnabled: Boolean = true
+    ): Long {
+        return exclusionRuleDao.insertRule(
+            ExclusionRuleEntity(
+                pattern = pattern.trim(),
+                matchType = matchType.name,
+                packageName = packageName?.takeIf { it.isNotBlank() },
+                description = description.trim(),
+                isEnabled = isEnabled
+            )
+        )
+    }
+
+    suspend fun setExclusionRuleEnabled(id: Long, enabled: Boolean) {
+        exclusionRuleDao.setRuleEnabled(id, enabled)
+    }
+
+    suspend fun deleteExclusionRule(id: Long) {
+        exclusionRuleDao.deleteRule(id)
+    }
+
+    suspend fun deleteAllExclusionRules() {
+        exclusionRuleDao.deleteAllRules()
     }
 
     suspend fun recordGap(disconnectedAt: Long, reconnectedAt: Long, reason: String = "Service Disconnected") {
