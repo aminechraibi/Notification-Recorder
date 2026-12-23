@@ -60,8 +60,11 @@ import com.example.ui.components.CompactSearchBar
 import com.example.ui.components.DateGroupHeader
 import com.example.ui.components.DateGroupedRow
 import com.example.ui.components.ExclusionRuleDialog
+import com.example.ui.components.MultiSelectActionBar
 import com.example.ui.components.NotificationDetailDialog
+import com.example.ui.components.copyTextToClipboard
 import com.example.ui.components.groupNotificationsByDate
+import com.example.ui.components.shareTextContent
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -167,6 +170,9 @@ fun AppsScreen(
     var searchQuery by remember { mutableStateOf("") }
     var filterOnlyFavorites by remember { mutableStateOf(false) }
     var showAppsFilters by rememberSaveable { mutableStateOf(false) }
+    var isAppsMultiSelect by remember { mutableStateOf(false) }
+    val selectedAppPackages = remember { mutableStateListOf<String>() }
+    var showDeleteSelectedAppsDialog by remember { mutableStateOf(false) }
     var selectedAppPackage by remember { mutableStateOf<String?>(null) }
     var selectedConversationKey by remember { mutableStateOf<String?>(null) }
 
@@ -311,7 +317,7 @@ fun AppsScreen(
                         searchTestTag = "apps_search_input",
                         showFilterToggle = true,
                         filtersExpanded = showAppsFilters,
-                        activeFilterCount = if (filterOnlyFavorites) 1 else 0,
+                        activeFilterCount = (if (filterOnlyFavorites) 1 else 0) + (if (isAppsMultiSelect) 1 else 0),
                         onToggleFilters = { showAppsFilters = !showAppsFilters },
                         filterButtonTestTag = "apps_toggle_filters_button"
                     )
@@ -385,6 +391,40 @@ fun AppsScreen(
                                 modifier = Modifier.testTag("filter_favorites_chip")
                             )
 
+                            FilterChip(
+                                selected = isAppsMultiSelect,
+                                onClick = {
+                                    isAppsMultiSelect = !isAppsMultiSelect
+                                    if (!isAppsMultiSelect) selectedAppPackages.clear()
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (isAppsMultiSelect) Icons.Default.CheckCircle else Icons.Default.SelectAll,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = if (isAppsMultiSelect) "Done" else "Select",
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        fontWeight = if (isAppsMultiSelect) FontWeight.SemiBold else FontWeight.Medium
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = isAppsMultiSelect,
+                                    borderColor = MaterialTheme.colorScheme.outline,
+                                    selectedBorderColor = MaterialTheme.colorScheme.primary
+                                ),
+                                modifier = Modifier.testTag("apps_multiselect_toggle")
+                            )
+
                             Spacer(modifier = Modifier.weight(1f))
 
                             TextButton(
@@ -416,6 +456,56 @@ fun AppsScreen(
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), thickness = 1.dp)
+
+            AnimatedVisibility(visible = isAppsMultiSelect) {
+                MultiSelectActionBar(
+                    selectedCount = selectedAppPackages.size,
+                    totalCount = filteredAppGroups.size,
+                    onToggleSelectAll = {
+                        if (selectedAppPackages.size == filteredAppGroups.size && filteredAppGroups.isNotEmpty()) {
+                            selectedAppPackages.clear()
+                        } else {
+                            selectedAppPackages.clear()
+                            selectedAppPackages.addAll(filteredAppGroups.map { it.packageName })
+                        }
+                    },
+                    onCopy = {
+                        val selectedItems = timelineState.notifications.filter {
+                            selectedAppPackages.contains(it.packageName)
+                        }
+                        if (selectedItems.isNotEmpty()) {
+                            copyTextToClipboard(
+                                context = context,
+                                label = "Selected Apps Notifications",
+                                text = viewModel.getExportText(selectedItems),
+                                toastMessage = "Copied ${selectedItems.size} records from ${selectedAppPackages.size} apps"
+                            )
+                        }
+                    },
+                    onShare = {
+                        val selectedItems = timelineState.notifications.filter {
+                            selectedAppPackages.contains(it.packageName)
+                        }
+                        if (selectedItems.isNotEmpty()) {
+                            shareTextContent(
+                                context = context,
+                                title = "${selectedAppPackages.size} Apps (${selectedItems.size} records)",
+                                text = viewModel.getExportText(selectedItems)
+                            )
+                        }
+                    },
+                    onDelete = {
+                        if (selectedAppPackages.isNotEmpty()) {
+                            showDeleteSelectedAppsDialog = true
+                        }
+                    },
+                    onClose = {
+                        selectedAppPackages.clear()
+                        isAppsMultiSelect = false
+                    },
+                    testTagPrefix = "apps_select"
+                )
+            }
 
             // Apps List
             if (filteredAppGroups.isEmpty()) {
@@ -496,9 +586,19 @@ fun AppsScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     items(filteredAppGroups, key = { it.packageName }) { app ->
+                        val isSelected = selectedAppPackages.contains(app.packageName)
                         AppGroupCard(
                             app = app,
-                            onClick = { selectedAppPackage = app.packageName },
+                            isMultiSelectMode = isAppsMultiSelect,
+                            isSelected = isSelected,
+                            onClick = {
+                                if (isAppsMultiSelect) {
+                                    if (isSelected) selectedAppPackages.remove(app.packageName)
+                                    else selectedAppPackages.add(app.packageName)
+                                } else {
+                                    selectedAppPackage = app.packageName
+                                }
+                            },
                             onToggleFavorite = {
                                 viewModel.toggleFavoriteApp(app.packageName)
                                 val isNowFav = !app.isFavorite
@@ -529,6 +629,35 @@ fun AppsScreen(
         )
     }
 
+    // Delete Selected Apps Confirmation Dialog
+    if (showDeleteSelectedAppsDialog) {
+        val count = selectedAppPackages.size
+        AlertDialog(
+            onDismissRequest = { showDeleteSelectedAppsDialog = false },
+            title = { Text("Delete $count Selected App${if (count == 1) "" else "s"}?") },
+            text = { Text("All recorded notifications and chats for the selected apps will be permanently deleted.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.deleteByPackages(selectedAppPackages.toList())
+                        selectedAppPackages.clear()
+                        isAppsMultiSelect = false
+                        showDeleteSelectedAppsDialog = false
+                        Toast.makeText(context, "Deleted records for $count app${if (count == 1) "" else "s"}", Toast.LENGTH_SHORT).show()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteSelectedAppsDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     // Chat Policy Dialog
     chatPolicyDialogTarget?.let { conv ->
         ChatPolicyEditDialog(
@@ -546,6 +675,8 @@ fun AppsScreen(
 @Composable
 private fun AppGroupCard(
     app: AppGroupItem,
+    isMultiSelectMode: Boolean = false,
+    isSelected: Boolean = false,
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
     onEditPolicy: () -> Unit,
@@ -569,12 +700,17 @@ private fun AppGroupCard(
             .fillMaxWidth()
             .testTag("app_item_${app.packageName}"),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface
+            containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+            else MaterialTheme.colorScheme.surface
         ),
         shape = RoundedCornerShape(16.dp),
         border = BorderStroke(
-            width = if (app.isFavorite) 1.5.dp else 1.dp,
-            color = if (app.isFavorite) amberAccent.copy(alpha = 0.7f) else MaterialTheme.colorScheme.outline
+            width = if (isSelected || app.isFavorite) 1.5.dp else 1.dp,
+            color = when {
+                isSelected -> MaterialTheme.colorScheme.primary
+                app.isFavorite -> amberAccent.copy(alpha = 0.7f)
+                else -> MaterialTheme.colorScheme.outline
+            }
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp, pressedElevation = 0.dp)
     ) {
@@ -588,6 +724,17 @@ private fun AppGroupCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (isMultiSelectMode) {
+                    Icon(
+                        imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                        contentDescription = if (isSelected) "Selected" else "Not selected",
+                        tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .padding(end = 10.dp)
+                            .size(22.dp)
+                    )
+                }
+
                 Surface(
                     shape = CircleShape,
                     color = if (app.isFavorite) amberContainer else MaterialTheme.colorScheme.primaryContainer,
@@ -757,6 +904,8 @@ private fun AppGroupCard(
 @Composable
 private fun ConversationCard(
     item: ConversationGroupItem,
+    isMultiSelectMode: Boolean = false,
+    isSelected: Boolean = false,
     onClick: () -> Unit,
     onEditPolicy: () -> Unit,
     onClearHistory: () -> Unit
@@ -770,9 +919,15 @@ private fun ConversationCard(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("chat_item_${item.id}"),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+            else MaterialTheme.colorScheme.surface
+        ),
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        border = BorderStroke(
+            width = if (isSelected) 1.5.dp else 1.dp,
+            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+        ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp, pressedElevation = 0.dp)
     ) {
         Column(
@@ -785,6 +940,17 @@ private fun ConversationCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (isMultiSelectMode) {
+                    Icon(
+                        imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                        contentDescription = if (isSelected) "Selected" else "Not selected",
+                        tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .padding(end = 10.dp)
+                            .size(22.dp)
+                    )
+                }
+
                 Surface(
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.primaryContainer,
@@ -937,6 +1103,9 @@ private fun AppDetailView(
     var isSortNewestFirst by remember { mutableStateOf(true) }
     var isMultiSelectMode by remember { mutableStateOf(false) }
     val selectedIds = remember { mutableStateListOf<Long>() }
+    var isChatMultiSelectMode by remember { mutableStateOf(false) }
+    val selectedConversationIds = remember { mutableStateListOf<String>() }
+    var showDeleteSelectedChatsDialog by remember { mutableStateOf(false) }
     var showDeleteAllDialog by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
 
@@ -1217,7 +1386,7 @@ private fun AppDetailView(
                     searchTestTag = "app_detail_search_input",
                     showFilterToggle = true,
                     filtersExpanded = showAppTools,
-                    activeFilterCount = if (isMultiSelectMode) 1 else 0,
+                    activeFilterCount = if ((detailTab == 0 && isMultiSelectMode) || (detailTab == 1 && isChatMultiSelectMode)) 1 else 0,
                     onToggleFilters = { showAppTools = !showAppTools },
                     filterButtonTestTag = "app_detail_tools_toggle"
                 )
@@ -1253,108 +1422,146 @@ private fun AppDetailView(
                             modifier = Modifier.testTag("app_detail_sort_button")
                         )
 
-                        if (detailTab == 0) {
-                            FilterChip(
-                                selected = isMultiSelectMode,
-                                onClick = {
+                        val activeSelect = if (detailTab == 0) isMultiSelectMode else isChatMultiSelectMode
+                        FilterChip(
+                            selected = activeSelect,
+                            onClick = {
+                                if (detailTab == 0) {
                                     isMultiSelectMode = !isMultiSelectMode
                                     if (!isMultiSelectMode) selectedIds.clear()
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        if (isMultiSelectMode) Icons.Default.CheckCircle else Icons.Default.SelectAll,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                },
-                                label = {
-                                    Text(
-                                        if (isMultiSelectMode) "Done" else "Select",
-                                        fontSize = 12.sp,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isMultiSelectMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-                                ),
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                ),
-                                modifier = Modifier.testTag("app_detail_multiselect_toggle")
-                            )
-                        }
-                    }
-                }
-
-                AnimatedVisibility(visible = isMultiSelectMode && detailTab == 0) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(
-                                onClick = {
-                                    if (selectedIds.size == filteredNotifications.size) {
-                                        selectedIds.clear()
-                                    } else {
-                                        selectedIds.clear()
-                                        selectedIds.addAll(filteredNotifications.map { it.id })
-                                    }
+                                } else {
+                                    isChatMultiSelectMode = !isChatMultiSelectMode
+                                    if (!isChatMultiSelectMode) selectedConversationIds.clear()
                                 }
-                            ) {
-                                Icon(Icons.Default.SelectAll, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = if (selectedIds.size == filteredNotifications.size) "Deselect All" else "Select All (${filteredNotifications.size})",
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.primary
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    if (activeSelect) Icons.Default.CheckCircle else Icons.Default.SelectAll,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
                                 )
-                            }
-                            Text(
-                                text = "${selectedIds.size} selected",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.padding(start = 8.dp)
-                            )
-                        }
-
-                        Row {
-                            IconButton(
-                                onClick = {
-                                    val selectedItems = filteredNotifications.filter { selectedIds.contains(it.id) }
-                                    val text = viewModel.getExportText(selectedItems)
-                                    copyToClipboard(context, "Selected Notifications", text)
-                                },
-                                enabled = selectedIds.isNotEmpty()
-                            ) {
-                                Icon(Icons.Default.ContentCopy, contentDescription = "Copy Selected", tint = if (selectedIds.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
-                            }
-
-                            IconButton(
-                                onClick = {
-                                    viewModel.deleteNotifications(selectedIds.toList())
-                                    selectedIds.clear()
-                                    isMultiSelectMode = false
-                                    Toast.makeText(context, "Deleted selected notifications", Toast.LENGTH_SHORT).show()
-                                },
-                                enabled = selectedIds.isNotEmpty()
-                            ) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete Selected", tint = if (selectedIds.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
-                            }
-                        }
+                            },
+                            label = {
+                                Text(
+                                    if (activeSelect) "Done" else "Select",
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (activeSelect) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                            ),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            ),
+                            modifier = Modifier.testTag("app_detail_multiselect_toggle")
+                        )
                     }
                 }
             }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f), thickness = 1.dp)
+
+        AnimatedVisibility(visible = isMultiSelectMode && detailTab == 0) {
+            MultiSelectActionBar(
+                selectedCount = selectedIds.size,
+                totalCount = filteredNotifications.size,
+                onToggleSelectAll = {
+                    if (selectedIds.size == filteredNotifications.size && filteredNotifications.isNotEmpty()) {
+                        selectedIds.clear()
+                    } else {
+                        selectedIds.clear()
+                        selectedIds.addAll(filteredNotifications.map { it.id })
+                    }
+                },
+                onCopy = {
+                    val selectedItems = filteredNotifications.filter { selectedIds.contains(it.id) }
+                    if (selectedItems.isNotEmpty()) {
+                        copyTextToClipboard(
+                            context = context,
+                            label = "Selected Notifications",
+                            text = viewModel.getExportText(selectedItems),
+                            toastMessage = "Copied ${selectedItems.size} records"
+                        )
+                    }
+                },
+                onShare = {
+                    val selectedItems = filteredNotifications.filter { selectedIds.contains(it.id) }
+                    if (selectedItems.isNotEmpty()) {
+                        shareTextContent(
+                            context = context,
+                            title = "$appName (${selectedItems.size} records)",
+                            text = viewModel.getExportText(selectedItems)
+                        )
+                    }
+                },
+                onDelete = {
+                    viewModel.deleteNotifications(selectedIds.toList())
+                    selectedIds.clear()
+                    isMultiSelectMode = false
+                    Toast.makeText(context, "Deleted selected notifications", Toast.LENGTH_SHORT).show()
+                },
+                onClose = {
+                    selectedIds.clear()
+                    isMultiSelectMode = false
+                },
+                testTagPrefix = "app_notif_select"
+            )
+        }
+
+        AnimatedVisibility(visible = isChatMultiSelectMode && detailTab == 1) {
+            MultiSelectActionBar(
+                selectedCount = selectedConversationIds.size,
+                totalCount = filteredConversations.size,
+                onToggleSelectAll = {
+                    if (selectedConversationIds.size == filteredConversations.size && filteredConversations.isNotEmpty()) {
+                        selectedConversationIds.clear()
+                    } else {
+                        selectedConversationIds.clear()
+                        selectedConversationIds.addAll(filteredConversations.map { it.id })
+                    }
+                },
+                onCopy = {
+                    val selectedItems = notifications.filter {
+                        selectedConversationIds.contains("${it.packageName}_${it.conversationId}")
+                    }.sortedBy { it.timestamp }
+                    if (selectedItems.isNotEmpty()) {
+                        copyTextToClipboard(
+                            context = context,
+                            label = "Selected Chats",
+                            text = viewModel.getExportText(selectedItems),
+                            toastMessage = "Copied ${selectedItems.size} messages from ${selectedConversationIds.size} chats"
+                        )
+                    }
+                },
+                onShare = {
+                    val selectedItems = notifications.filter {
+                        selectedConversationIds.contains("${it.packageName}_${it.conversationId}")
+                    }.sortedBy { it.timestamp }
+                    if (selectedItems.isNotEmpty()) {
+                        shareTextContent(
+                            context = context,
+                            title = "$appName Chats (${selectedConversationIds.size} threads)",
+                            text = viewModel.getExportText(selectedItems)
+                        )
+                    }
+                },
+                onDelete = {
+                    if (selectedConversationIds.isNotEmpty()) {
+                        showDeleteSelectedChatsDialog = true
+                    }
+                },
+                onClose = {
+                    selectedConversationIds.clear()
+                    isChatMultiSelectMode = false
+                },
+                testTagPrefix = "app_chats_select"
+            )
+        }
 
         // Body Content
         if (detailTab == 0) {
@@ -1421,9 +1628,19 @@ private fun AppDetailView(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(filteredConversations, key = { it.id }) { conv ->
+                        val isConvSelected = selectedConversationIds.contains(conv.id)
                         ConversationCard(
                             item = conv,
-                            onClick = { onOpenConversation(conv.id) },
+                            isMultiSelectMode = isChatMultiSelectMode,
+                            isSelected = isConvSelected,
+                            onClick = {
+                                if (isChatMultiSelectMode) {
+                                    if (isConvSelected) selectedConversationIds.remove(conv.id)
+                                    else selectedConversationIds.add(conv.id)
+                                } else {
+                                    onOpenConversation(conv.id)
+                                }
+                            },
                             onEditPolicy = onEditPolicy,
                             onClearHistory = {
                                 viewModel.deleteByConversation(conv.packageName, conv.conversationId)
@@ -1434,6 +1651,37 @@ private fun AppDetailView(
                 }
             }
         }
+    }
+
+    if (showDeleteSelectedChatsDialog) {
+        val count = selectedConversationIds.size
+        AlertDialog(
+            onDismissRequest = { showDeleteSelectedChatsDialog = false },
+            title = { Text("Delete $count Selected Chat${if (count == 1) "" else "s"}?") },
+            text = { Text("All recorded messages in the selected chat threads will be permanently deleted.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val targets = filteredConversations
+                            .filter { selectedConversationIds.contains(it.id) }
+                            .map { it.packageName to it.conversationId }
+                        viewModel.deleteByConversations(targets)
+                        selectedConversationIds.clear()
+                        isChatMultiSelectMode = false
+                        showDeleteSelectedChatsDialog = false
+                        Toast.makeText(context, "Deleted $count chat thread${if (count == 1) "" else "s"}", Toast.LENGTH_SHORT).show()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteSelectedChatsDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     if (showDeleteAllDialog) {
@@ -1733,72 +1981,56 @@ private fun ChatThreadDetailView(
                         )
                     }
                 }
-
-                AnimatedVisibility(visible = isMultiSelectMode) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(
-                                onClick = {
-                                    if (selectedIds.size == filteredMessages.size) {
-                                        selectedIds.clear()
-                                    } else {
-                                        selectedIds.clear()
-                                        selectedIds.addAll(filteredMessages.map { it.id })
-                                    }
-                                }
-                            ) {
-                                Icon(Icons.Default.SelectAll, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = if (selectedIds.size == filteredMessages.size) "Deselect All" else "Select All (${filteredMessages.size})",
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                            Text(
-                                text = "${selectedIds.size} selected",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.padding(start = 8.dp)
-                            )
-                        }
-
-                        Row {
-                            IconButton(
-                                onClick = {
-                                    val selectedItems = filteredMessages.filter { selectedIds.contains(it.id) }
-                                    val text = viewModel.getExportText(selectedItems)
-                                    copyToClipboard(context, "Selected Chat Messages", text)
-                                },
-                                enabled = selectedIds.isNotEmpty()
-                            ) {
-                                Icon(Icons.Default.ContentCopy, contentDescription = "Copy Selected", tint = if (selectedIds.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
-                            }
-
-                            IconButton(
-                                onClick = {
-                                    viewModel.deleteNotifications(selectedIds.toList())
-                                    selectedIds.clear()
-                                    isMultiSelectMode = false
-                                    Toast.makeText(context, "Deleted selected messages", Toast.LENGTH_SHORT).show()
-                                },
-                                enabled = selectedIds.isNotEmpty()
-                            ) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete Selected", tint = if (selectedIds.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
-                            }
-                        }
-                    }
-                }
             }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f), thickness = 1.dp)
+
+        AnimatedVisibility(visible = isMultiSelectMode) {
+            MultiSelectActionBar(
+                selectedCount = selectedIds.size,
+                totalCount = filteredMessages.size,
+                onToggleSelectAll = {
+                    if (selectedIds.size == filteredMessages.size && filteredMessages.isNotEmpty()) {
+                        selectedIds.clear()
+                    } else {
+                        selectedIds.clear()
+                        selectedIds.addAll(filteredMessages.map { it.id })
+                    }
+                },
+                onCopy = {
+                    val selectedItems = filteredMessages.filter { selectedIds.contains(it.id) }
+                    if (selectedItems.isNotEmpty()) {
+                        copyTextToClipboard(
+                            context = context,
+                            label = "Selected Chat Messages",
+                            text = viewModel.getExportText(selectedItems),
+                            toastMessage = "Copied ${selectedItems.size} messages"
+                        )
+                    }
+                },
+                onShare = {
+                    val selectedItems = filteredMessages.filter { selectedIds.contains(it.id) }
+                    if (selectedItems.isNotEmpty()) {
+                        shareTextContent(
+                            context = context,
+                            title = "$convName (${selectedItems.size} messages)",
+                            text = viewModel.getExportText(selectedItems)
+                        )
+                    }
+                },
+                onDelete = {
+                    viewModel.deleteNotifications(selectedIds.toList())
+                    selectedIds.clear()
+                    isMultiSelectMode = false
+                    Toast.makeText(context, "Deleted selected messages", Toast.LENGTH_SHORT).show()
+                },
+                onClose = {
+                    selectedIds.clear()
+                    isMultiSelectMode = false
+                },
+                testTagPrefix = "chat_select"
+            )
+        }
 
         // Message Thread Stream (same date-grouped minimalist bubbles as Home)
         val groupedChatRows = remember(filteredMessages) {

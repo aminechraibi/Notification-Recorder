@@ -19,6 +19,7 @@ import com.example.data.logging.DiagnosticsLogger
 import com.example.data.repository.NotificationRepository
 import com.example.data.repository.PreferencesRepository
 import com.example.data.repository.ThemeMode
+import com.example.domain.engine.DeduplicationEngine
 import com.example.domain.engine.NotificationProcessor
 import com.example.domain.model.AppPolicy
 import com.example.domain.model.CaptureGap
@@ -214,7 +215,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val yesterdayStart = todayStart - 86400000L
         val last7DaysStart = todayStart - (6 * 86400000L)
 
-        val cleanList = rawList.filterNot { NotificationProcessor.isRedundantSummaryOrEmpty(it) }
+        val cleanList = DeduplicationEngine.deduplicateForDisplay(
+            rawList.filterNot { NotificationProcessor.isRedundantSummaryOrEmpty(it) }
+        )
         val senders = cleanList.mapNotNull { it.sender?.takeIf { s -> s.isNotBlank() } }.distinct().sorted()
 
         val filtered = cleanList.filter { item ->
@@ -392,6 +395,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteByConversation(packageName: String, conversationId: String) {
         viewModelScope.launch(Dispatchers.IO) {
             repository.deleteByConversation(packageName, conversationId)
+        }
+    }
+
+    fun deleteByPackages(packageNames: List<String>) {
+        if (packageNames.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            packageNames.forEach { pkg ->
+                repository.deleteByPackage(pkg)
+                if (_selectedPackage.value == pkg) {
+                    _selectedPackage.value = null
+                }
+            }
+        }
+    }
+
+    fun deleteByConversations(targets: List<Pair<String, String>>) {
+        if (targets.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            targets.forEach { (pkg, convId) ->
+                repository.deleteByConversation(pkg, convId)
+            }
         }
     }
 

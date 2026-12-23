@@ -334,8 +334,10 @@ class NotificationProcessor(
         }
 
         val insertedItems = mutableListOf<NotificationItem>()
+        val batchOccurrenceCounts = HashMap<String, Int>()
+        val normalizedCandidateTextCache = HashMap<String, List<com.example.data.local.entity.NotificationEntity>>()
 
-        candidates.forEachIndexed { index, candidate ->
+        candidates.forEach { candidate ->
             val msgTimestamp = candidate.timestamp ?: parsed.timestamp
             val msgSender = cleanSenderOrTitle(candidate.sender, parsed.appName) ?: parsed.sender
             val finalTitle = cleanSenderOrTitle(parsed.title, parsed.appName)
@@ -351,24 +353,45 @@ class NotificationProcessor(
             }
 
             if (finalTitle.isBlank() && finalText.isBlank()) {
-                return@forEachIndexed
+                return@forEach
             }
 
             // Skip individual summary lines inside multi-line notifications
             if (isSummaryText(finalText, finalTitle, parsed.appName)) {
-                return@forEachIndexed
+                return@forEach
             }
 
             // Check custom exclusion rules (keyword, exact match, regex)
             if (ExclusionRuleMatcher.matchesAny(enabledRules, parsed.packageName, finalTitle, finalText, msgSender) != null) {
-                return@forEachIndexed
+                return@forEach
             }
 
             // Suppress update repost churn for single-body notifications on the exact same key
             if (candidates.size == 1 && !hasStructured &&
                 deduplicationEngine.isNotificationUpdateChurn(parsed.notificationKey, finalText, msgTimestamp)
             ) {
-                return@forEachIndexed
+                return@forEach
+            }
+
+            // Stable occurrence index only when the exact same message appears multiple times
+            // in the SAME notification batch (prevents EXTRA_MESSAGES shift from duplicating old rows).
+            val batchSig = "${DeduplicationEngine.contentSignature(parsed.packageName, parsed.conversationId, msgSender, finalTitle, finalText)}|${msgTimestamp / 3000L}"
+            val occurrenceIndex = batchOccurrenceCounts.getOrDefault(batchSig, 0)
+            batchOccurrenceCounts[batchSig] = occurrenceIndex + 1
+            val stableSeq = if (occurrenceIndex > 0) occurrenceIndex else null
+
+            // Fast sliding-window near-duplicate check in memory (single-message reposts / boundary splits)
+            if (stableSeq == null &&
+                deduplicationEngine.isNearDuplicateInMemory(
+                    packageName = parsed.packageName,
+                    conversationId = parsed.conversationId,
+                    sender = msgSender,
+                    title = finalTitle,
+                    content = finalText,
+                    timestamp = msgTimestamp
+                )
+            ) {
+                return@forEach
             }
 
             val fingerprint = deduplicationEngine.computeFingerprint(
@@ -378,17 +401,42 @@ class NotificationProcessor(
                 title = finalTitle,
                 content = finalText,
                 timestamp = msgTimestamp,
-                messageSequence = if (candidates.size > 1) index else null
+                messageSequence = stableSeq
             )
 
             if (deduplicationEngine.isInMemoryDuplicate(fingerprint)) {
-                return@forEachIndexed
+                return@forEach
             }
 
             val existing = notificationDao.findByFingerprint(fingerprint)
             if (existing != null) {
                 deduplicationEngine.registerFingerprint(fingerprint, msgTimestamp)
-                return@forEachIndexed
+                deduplicationEngine.recordContentSignature(parsed.packageName, parsed.conversationId, msgSender, finalTitle, finalText, msgTimestamp)
+                return@forEach
+            }
+
+            // DB-backed sliding-window check (handles restarts, bucket boundaries, and MessagingStyle reposts)
+            if (stableSeq == null) {
+                val windowKey = "${parsed.packageName}|${msgTimestamp / 5000L}"
+                val recentInDb = normalizedCandidateTextCache.getOrPut(windowKey) {
+                    notificationDao.getRecentByPackageInWindow(
+                        packageName = parsed.packageName,
+                        minTimestamp = msgTimestamp - DeduplicationEngine.DEFAULT_NEAR_DUPLICATE_WINDOW_MS,
+                        maxTimestamp = msgTimestamp + DeduplicationEngine.DEFAULT_NEAR_DUPLICATE_WINDOW_MS
+                    )
+                }
+                val normText = DeduplicationEngine.normalizeForDedup(finalText)
+                val normSenderOrTitle = DeduplicationEngine.normalizeForDedup(msgSender ?: finalTitle)
+                val dbNearMatch = recentInDb.any { row ->
+                    DeduplicationEngine.normalizeForDedup(row.text) == normText &&
+                        DeduplicationEngine.normalizeForDedup(row.sender ?: row.title) == normSenderOrTitle &&
+                        kotlin.math.abs(row.timestamp - msgTimestamp) <= DeduplicationEngine.DEFAULT_NEAR_DUPLICATE_WINDOW_MS
+                }
+                if (dbNearMatch) {
+                    deduplicationEngine.registerFingerprint(fingerprint, msgTimestamp)
+                    deduplicationEngine.recordContentSignature(parsed.packageName, parsed.conversationId, msgSender, finalTitle, finalText, msgTimestamp)
+                    return@forEach
+                }
             }
 
             val item = NotificationItem(
@@ -413,6 +461,7 @@ class NotificationProcessor(
             val insertedItem = item.copy(id = newId)
 
             deduplicationEngine.registerFingerprint(fingerprint, msgTimestamp)
+            deduplicationEngine.recordContentSignature(parsed.packageName, parsed.conversationId, msgSender, finalTitle, finalText, msgTimestamp)
             if (candidates.size == 1 && !hasStructured) {
                 deduplicationEngine.recordNotificationKeyState(parsed.notificationKey, finalText, msgTimestamp)
             }

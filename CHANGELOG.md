@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-23
+
+### Added
+- Shared compact, date-grouped message bubble component with real cached app icons, short `HH:mm` timestamps, clickable URLs, and full context menus across Timeline, Apps, and Chat threads.
+- Interactive Regex Tester inside Exclusion Rules with live syntax validation, clickable example chips, an explicit Test button, and highlighted match spans.
+- Compact single-line `48.dp` search bar and collapsible filter toggle with active filter count badge across Timeline, Apps, and Chat views.
+
+### Fixed
+- Filtered out redundant summary rows (such as `"3 messages from 3 chats"`, invisible Unicode bidi characters, and French summary variants) and blank app-name-only records both on capture and in existing history.
+- Redesigned Apps & Chats cards and nested detail headers so metadata and search placeholders no longer wrap or crowd small screens.
+
 ## [1.1.0] - 2026-12-22
 
 ### Added

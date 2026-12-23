@@ -195,7 +195,7 @@ class SmartRecorderFeaturesTest {
             context.packageManager.getPackageInfo(context.packageName, 0)
         }
         assertNotNull(pkgInfo.versionName)
-        assertEquals("1.1.0", pkgInfo.versionName)
+        assertEquals("1.2.0", pkgInfo.versionName)
     }
 
     @Test
@@ -294,5 +294,91 @@ class SmartRecorderFeaturesTest {
         assertTrue(exactMatch.isValid)
         assertTrue(exactMatch.isMatch)
         assertEquals("USB debugging connected", exactMatch.matchedValue)
+    }
+
+    @Test
+    fun `deduplication normalizes unicode bidi marks whitespace and catches bucket boundary splits`() {
+        assertEquals(
+            "hey there",
+            DeduplicationEngine.normalizeForDedup("\u200EHey\u00A0\u00A0there\u200B ")
+        )
+
+        val engine = DeduplicationEngine(timeWindowMs = 3000L)
+        // Same message posted at t=2990ms and t=3100ms crosses a 3000ms bucket boundary
+        engine.recordContentSignature("com.whatsapp", "c1", "Alice", "Alice", "Salam", 2_990L)
+        assertTrue(
+            engine.isNearDuplicateInMemory(
+                packageName = "com.whatsapp",
+                conversationId = "c1",
+                sender = "Alice",
+                title = "Alice",
+                content = "\u200Esalam  ",
+                timestamp = 3_100L
+            )
+        )
+        // Identical message sent 30s later is preserved as genuinely new
+        assertFalse(
+            engine.isNearDuplicateInMemory(
+                packageName = "com.whatsapp",
+                conversationId = "c1",
+                sender = "Alice",
+                title = "Alice",
+                content = "Salam",
+                timestamp = 33_000L
+            )
+        )
+
+        // Cumulative line extraction ignores bidi/space variations
+        assertEquals(listOf("First"), engine.extractNovelMessages("com.whatsapp", "c1", "First"))
+        assertEquals(
+            listOf("Second"),
+            engine.extractNovelMessages("com.whatsapp", "c1", "first\u200E \nSecond")
+        )
+    }
+
+    @Test
+    fun `deduplicateForDisplay collapses duplicates while keeping genuinely new identical messages`() {
+        val base = NotificationItem(
+            id = 1L,
+            packageName = "com.whatsapp",
+            appName = "WhatsApp",
+            notificationKey = "k1",
+            timestamp = 100_000L,
+            title = "Ahmed",
+            text = "Salam",
+            sender = "Ahmed",
+            conversationId = "ahmed",
+            conversationName = "Ahmed",
+            type = NotificationType.MESSAGING,
+            fingerprint = "fp1",
+            retentionType = RecordingPolicy.TEMPORARY
+        )
+        // Duplicate 2 seconds later on a different key/fingerprint with invisible char
+        val dupNear = base.copy(
+            id = 2L,
+            notificationKey = "k2",
+            timestamp = 102_000L,
+            text = "Salam\u200E",
+            fingerprint = "fp2"
+        )
+        // Duplicate 15 seconds later on same notificationKey (OS repost churn)
+        val dupChurn = base.copy(
+            id = 3L,
+            notificationKey = "k1",
+            timestamp = 115_000L,
+            fingerprint = "fp3"
+        )
+        // Genuinely new identical message 60 seconds later
+        val newLater = base.copy(
+            id = 4L,
+            notificationKey = "k1",
+            timestamp = 160_000L,
+            fingerprint = "fp4"
+        )
+
+        val deduped = DeduplicationEngine.deduplicateForDisplay(
+            listOf(newLater, dupChurn, dupNear, base)
+        )
+        assertEquals(listOf(4L, 1L), deduped.map { it.id })
     }
 }

@@ -79,7 +79,10 @@ import com.example.ui.components.CompactSearchBar
 import com.example.ui.components.DateGroupHeader
 import com.example.ui.components.DateGroupedRow
 import com.example.ui.components.ExclusionRuleDialog
+import com.example.ui.components.MultiSelectActionBar
+import com.example.ui.components.copyTextToClipboard
 import com.example.ui.components.groupNotificationsByDate
+import com.example.ui.components.shareTextContent
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -398,69 +401,48 @@ fun TimelineScreen(
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f), thickness = 1.dp)
 
-        // Multi-Select Bar
+        // Multi-Select Bar (Copy, Share, Delete, All/None, Close)
         AnimatedVisibility(visible = timelineState.isMultiSelectMode) {
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("multi_select_bar")
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "${timelineState.selectedIds.size} Selected",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(
-                            onClick = { viewModel.selectAll(timelineState.notifications.map { it.id }) },
-                            modifier = Modifier.testTag("select_all_button")
-                        ) {
-                            Text("All", fontWeight = FontWeight.Bold)
-                        }
-
-                        IconButton(
-                            onClick = {
-                                val selectedItems = timelineState.notifications.filter {
-                                    timelineState.selectedIds.contains(it.id)
-                                }
-                                if (selectedItems.isNotEmpty()) {
-                                    copyToClipboard(context, "Notifications", viewModel.getExportText(selectedItems))
-                                    Toast.makeText(context, "Copied ${selectedItems.size} records", Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            enabled = timelineState.selectedIds.isNotEmpty(),
-                            modifier = Modifier.testTag("copy_selected_button")
-                        ) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = "Copy Selected")
-                        }
-
-                        IconButton(
-                            onClick = { viewModel.deleteSelectedNotifications() },
-                            enabled = timelineState.selectedIds.isNotEmpty(),
-                            modifier = Modifier.testTag("delete_selected_button")
-                        ) {
-                            Icon(Icons.Default.Delete, contentDescription = "Delete Selected", tint = MaterialTheme.colorScheme.error)
-                        }
-
-                        IconButton(
-                            onClick = { viewModel.clearSelection() },
-                            modifier = Modifier.testTag("cancel_selection_button")
-                        ) {
-                            Icon(Icons.Default.Close, contentDescription = "Cancel")
-                        }
+            MultiSelectActionBar(
+                selectedCount = timelineState.selectedIds.size,
+                totalCount = timelineState.notifications.size,
+                onToggleSelectAll = {
+                    if (timelineState.selectedIds.size == timelineState.notifications.size && timelineState.notifications.isNotEmpty()) {
+                        viewModel.clearSelection()
+                        viewModel.toggleMultiSelectMode()
+                    } else {
+                        viewModel.selectAll(timelineState.notifications.map { it.id })
                     }
-                }
-            }
+                },
+                onCopy = {
+                    val selectedItems = timelineState.notifications.filter {
+                        timelineState.selectedIds.contains(it.id)
+                    }
+                    if (selectedItems.isNotEmpty()) {
+                        copyTextToClipboard(
+                            context = context,
+                            label = "Notifications",
+                            text = viewModel.getExportText(selectedItems),
+                            toastMessage = "Copied ${selectedItems.size} records"
+                        )
+                    }
+                },
+                onShare = {
+                    val selectedItems = timelineState.notifications.filter {
+                        timelineState.selectedIds.contains(it.id)
+                    }
+                    if (selectedItems.isNotEmpty()) {
+                        shareTextContent(
+                            context = context,
+                            title = "${selectedItems.size} Notifications",
+                            text = viewModel.getExportText(selectedItems)
+                        )
+                    }
+                },
+                onDelete = { viewModel.deleteSelectedNotifications() },
+                onClose = { viewModel.clearSelection() },
+                testTagPrefix = "timeline_select"
+            )
         }
 
         // Minimalist Date-Grouped Bubble List or Empty State
@@ -577,9 +559,4 @@ fun NotificationBubble(
         onExcludeSimilar = onExcludeSimilar,
         onDisableApp = onDisableApp
     )
-}
-
-private fun copyToClipboard(context: Context, label: String, text: String) {
-    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
 }

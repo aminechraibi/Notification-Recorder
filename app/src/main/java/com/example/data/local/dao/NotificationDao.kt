@@ -50,6 +50,13 @@ interface NotificationDao {
     @Query("SELECT * FROM notifications WHERE notificationKey = :key ORDER BY timestamp DESC LIMIT 1")
     suspend fun findByNotificationKey(key: String): NotificationEntity?
 
+    @Query("SELECT * FROM notifications WHERE packageName = :packageName AND timestamp BETWEEN :minTimestamp AND :maxTimestamp")
+    suspend fun getRecentByPackageInWindow(
+        packageName: String,
+        minTimestamp: Long,
+        maxTimestamp: Long
+    ): List<NotificationEntity>
+
     @Query("SELECT * FROM notifications ORDER BY timestamp DESC LIMIT 1")
     suspend fun getLatestNotification(): NotificationEntity?
 
