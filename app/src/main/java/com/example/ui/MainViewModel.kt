@@ -214,9 +214,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val yesterdayStart = todayStart - 86400000L
         val last7DaysStart = todayStart - (6 * 86400000L)
 
-        val senders = rawList.mapNotNull { it.sender?.takeIf { s -> s.isNotBlank() } }.distinct().sorted()
+        val cleanList = rawList.filterNot { NotificationProcessor.isRedundantSummaryOrEmpty(it) }
+        val senders = cleanList.mapNotNull { it.sender?.takeIf { s -> s.isNotBlank() } }.distinct().sorted()
 
-        val filtered = rawList.filter { item ->
+        val filtered = cleanList.filter { item ->
             val matchesType = type == null || item.type == type
             val matchesPkg = pkg == null || item.packageName == pkg
             val matchesSender = sender == null || item.sender.equals(sender, ignoreCase = true)
@@ -243,7 +244,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             isSortNewestFirst = newestFirst,
             selectedIds = selected,
             isMultiSelectMode = multiSelect,
-            totalCount = rawList.size
+            totalCount = cleanList.size
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), TimelineUiState())
 

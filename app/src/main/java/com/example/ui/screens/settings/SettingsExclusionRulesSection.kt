@@ -53,9 +53,11 @@ fun SettingsExclusionRulesCard(
 ) {
     val context = LocalContext.current
     var showAddDialog by remember { mutableStateOf(false) }
+    var dialogInitialType by remember { mutableStateOf(ExclusionMatchType.KEYWORD) }
 
     if (showAddDialog) {
         ExclusionRuleDialog(
+            initialMatchType = dialogInitialType,
             onDismiss = { showAddDialog = false },
             onSave = { pattern, matchType, pkg, desc ->
                 onAddRule(pattern, matchType, pkg, desc)
@@ -180,26 +182,56 @@ fun SettingsExclusionRulesCard(
                 }
             }
 
-            OutlinedButton(
-                onClick = { showAddDialog = true },
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("add_exclusion_rule_button")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Default.Add,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "Add Exclusion Rule",
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.SemiBold
-                )
+                OutlinedButton(
+                    onClick = {
+                        dialogInitialType = ExclusionMatchType.KEYWORD
+                        showAddDialog = true
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("add_exclusion_rule_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Add Rule",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        dialogInitialType = ExclusionMatchType.REGEX
+                        showAddDialog = true
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("open_regex_validator_button")
+                ) {
+                    Text(
+                        text = "Regex Tester",
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
         }
     }

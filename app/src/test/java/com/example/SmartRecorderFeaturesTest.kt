@@ -197,4 +197,102 @@ class SmartRecorderFeaturesTest {
         assertNotNull(pkgInfo.versionName)
         assertEquals("1.1.0", pkgInfo.versionName)
     }
+
+    @Test
+    fun `smart summary filter normalizes invisible bidi chars and catches localized and empty rows`() {
+        // Bidi left-to-right mark + non-breaking space from WhatsApp
+        assertTrue(NotificationProcessor.isSummaryText("\u200E3\u00A0messages from 3 chats", "WhatsApp", "WhatsApp"))
+        assertTrue(NotificationProcessor.isSummaryText("2 nouveaux messages", "WhatsApp", "WhatsApp"))
+        assertTrue(NotificationProcessor.isSummaryText("3 messages de 2 discussions", "WhatsApp", "WhatsApp"))
+        assertTrue(NotificationProcessor.isSummaryText("4 messages", "WhatsApp", "WhatsApp"))
+        assertTrue(NotificationProcessor.isSummaryText("Tap for more info", "Android System", "Android System"))
+
+        val summaryItem = NotificationItem(
+            packageName = "com.whatsapp",
+            appName = "WhatsApp",
+            notificationKey = "k_sum",
+            timestamp = 1700000000000L,
+            title = "WhatsApp",
+            text = "\u200E3 messages from 3 chats",
+            sender = "WhatsApp",
+            type = NotificationType.MESSAGING,
+            fingerprint = "fp_sum",
+            retentionType = RecordingPolicy.TEMPORARY
+        )
+        assertTrue(NotificationProcessor.isRedundantSummaryOrEmpty(summaryItem))
+
+        val emptyAppOnlyItem = summaryItem.copy(
+            notificationKey = "k_empty",
+            title = "WhatsApp",
+            text = "  \u200B  ",
+            fingerprint = "fp_empty"
+        )
+        assertTrue(NotificationProcessor.isRedundantSummaryOrEmpty(emptyAppOnlyItem))
+
+        val realMessageItem = summaryItem.copy(
+            notificationKey = "k_real",
+            title = "Ahmed",
+            text = "Salam",
+            sender = "Ahmed",
+            fingerprint = "fp_real"
+        )
+        assertFalse(NotificationProcessor.isRedundantSummaryOrEmpty(realMessageItem))
+    }
+
+    @Test
+    fun `exclusion rule testPattern reports valid match spans non matches and syntax errors`() {
+        val regexMatch = ExclusionRuleMatcher.testPattern(
+            pattern = "^\\d+\\s+messages?\\s+from",
+            matchType = ExclusionMatchType.REGEX,
+            sampleText = "3 messages from 3 chats"
+        )
+        assertTrue(regexMatch.isValid)
+        assertTrue(regexMatch.isMatch)
+        assertEquals("3 messages from", regexMatch.matchedValue)
+        assertEquals(0, regexMatch.matchStart)
+        assertEquals(15, regexMatch.matchEnd)
+
+        val regexMiss = ExclusionRuleMatcher.testPattern(
+            pattern = "^\\d+%\\s+remaining",
+            matchType = ExclusionMatchType.REGEX,
+            sampleText = "Sarah: Hey, are you free tonight?"
+        )
+        assertTrue(regexMiss.isValid)
+        assertFalse(regexMiss.isMatch)
+        assertNull(regexMiss.matchedValue)
+
+        val invalidRegex = ExclusionRuleMatcher.testPattern(
+            pattern = "[unclosed(",
+            matchType = ExclusionMatchType.REGEX,
+            sampleText = "Battery low: 15% remaining"
+        )
+        assertFalse(invalidRegex.isValid)
+        assertNotNull(invalidRegex.errorMessage)
+
+        val keywordMatch = ExclusionRuleMatcher.testPattern(
+            pattern = "usb debug",
+            matchType = ExclusionMatchType.KEYWORD,
+            sampleText = "USB debugging connected"
+        )
+        assertTrue(keywordMatch.isValid)
+        assertTrue(keywordMatch.isMatch)
+        assertEquals("USB debug", keywordMatch.matchedValue)
+
+        val exactMiss = ExclusionRuleMatcher.testPattern(
+            pattern = "USB debug",
+            matchType = ExclusionMatchType.EXACT,
+            sampleText = "USB debugging connected"
+        )
+        assertTrue(exactMiss.isValid)
+        assertFalse(exactMiss.isMatch)
+
+        val exactMatch = ExclusionRuleMatcher.testPattern(
+            pattern = "usb debugging connected",
+            matchType = ExclusionMatchType.EXACT,
+            sampleText = "  USB debugging connected  "
+        )
+        assertTrue(exactMatch.isValid)
+        assertTrue(exactMatch.isMatch)
+        assertEquals("USB debugging connected", exactMatch.matchedValue)
+    }
 }

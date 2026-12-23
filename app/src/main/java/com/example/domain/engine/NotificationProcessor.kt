@@ -57,31 +57,64 @@ class NotificationProcessor(
     )
 
     companion object {
+        private val INVISIBLE_CHARS_REGEX = Regex("[\\u200B-\\u200F\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]")
+        private val NBSP_REGEX = Regex("[\\u00A0\\u202F\\u2007]")
+
+        fun normalizeText(raw: String): String {
+            return raw
+                .replace(INVISIBLE_CHARS_REGEX, "")
+                .replace(NBSP_REGEX, " ")
+                .trim()
+        }
+
         // Common group summary / placeholder patterns emitted by WhatsApp, Telegram, Gmail, etc.
         private val SUMMARY_PATTERNS = listOf(
             Pattern.compile("^\\d+\\s+new\\s+messages?\\b.*", Pattern.CASE_INSENSITIVE),
-            Pattern.compile("^\\d+\\s+messages?\\s+(from|in|across)\\s+\\d+\\s+(chats?|conversations?|groups?).*", Pattern.CASE_INSENSITIVE),
+            Pattern.compile("^\\d+\\s+messages?\\s+(from|in|across)\\s+\\d+\\s+(chats?|conversations?|groups?|senders?|people|contacts?).*", Pattern.CASE_INSENSITIVE),
+            Pattern.compile("^\\d+\\s+messages?\\s+from\\s+.+", Pattern.CASE_INSENSITIVE),
+            Pattern.compile("^\\d+\\s+messages?$", Pattern.CASE_INSENSITIVE),
             Pattern.compile("^\\d+\\s+unread\\s+messages?\\b.*", Pattern.CASE_INSENSITIVE),
+            Pattern.compile("^\\d+\\s+nouveaux?\\s+messages?\\b.*", Pattern.CASE_INSENSITIVE),
+            Pattern.compile("^\\d+\\s+messages?\\s+(de|dans)\\s+\\d+\\s+(discussions?|conversations?|groupes?).*", Pattern.CASE_INSENSITIVE),
             Pattern.compile("^checking\\s+for\\s+(new\\s+)?messages?\\.{0,3}$", Pattern.CASE_INSENSITIVE),
             Pattern.compile("^syncing\\s+messages?\\.{0,3}$", Pattern.CASE_INSENSITIVE),
             Pattern.compile("^waiting\\s+for\\s+this\\s+message.*", Pattern.CASE_INSENSITIVE),
             Pattern.compile("^\\d+\\s+notifications?$", Pattern.CASE_INSENSITIVE),
             Pattern.compile("^you\\s+have\\s+\\d+\\s+new\\s+messages?\\.?$", Pattern.CASE_INSENSITIVE),
             Pattern.compile("^running\\s+in\\s+the\\s+background\\.?$", Pattern.CASE_INSENSITIVE),
-            Pattern.compile("^.+\\s+is\\s+running\\.?$", Pattern.CASE_INSENSITIVE)
+            Pattern.compile("^.+\\s+is\\s+running\\.?$", Pattern.CASE_INSENSITIVE),
+            Pattern.compile("^tap\\s+for\\s+more\\s+info\\.?$", Pattern.CASE_INSENSITIVE)
         )
 
         fun isSummaryText(text: String, title: String, appName: String): Boolean {
-            val trimmedText = text.trim()
-            val trimmedTitle = title.trim()
+            val trimmedText = normalizeText(text)
+            val trimmedTitle = normalizeText(title)
+            val cleanApp = normalizeText(appName)
             if (trimmedText.isEmpty()) return false
             if (SUMMARY_PATTERNS.any { it.matcher(trimmedText).matches() }) {
                 return true
             }
-            // Redundant app-name-only summary like title="WhatsApp", text="2 messages from 2 chats"
-            if (trimmedTitle.equals(appName, ignoreCase = true) &&
-                trimmedText.matches(Regex("^\\d+\\s+messages?\\b.*", RegexOption.IGNORE_CASE))
+            // Redundant app-name-only summary like title="WhatsApp", text="3 messages from 3 chats"
+            if (trimmedTitle.equals(cleanApp, ignoreCase = true) &&
+                trimmedText.matches(Regex("^\\d+\\s+(new\\s+)?messages?\\b.*", RegexOption.IGNORE_CASE))
             ) {
+                return true
+            }
+            return false
+        }
+
+        /**
+         * Returns true for redundant summary notifications (e.g. "3 messages from 3 chats")
+         * and empty app-name-only notifications (e.g. title="WhatsApp", text="").
+         */
+        fun isRedundantSummaryOrEmpty(item: NotificationItem): Boolean {
+            val cleanTitle = normalizeText(item.title)
+            val cleanText = normalizeText(item.text)
+            val cleanApp = normalizeText(item.appName)
+            if (isSummaryText(cleanText, cleanTitle, cleanApp)) {
+                return true
+            }
+            if (cleanText.isEmpty() && (cleanTitle.isEmpty() || cleanTitle.equals(cleanApp, ignoreCase = true))) {
                 return true
             }
             return false
@@ -93,7 +126,7 @@ class NotificationProcessor(
          */
         fun cleanSenderOrTitle(raw: String?, appName: String): String? {
             if (raw.isNullOrBlank()) return null
-            var cleaned = raw.trim()
+            var cleaned = normalizeText(raw)
             val prefixColon = "$appName:"
             val prefixDash = "$appName -"
             if (cleaned.startsWith(prefixColon, ignoreCase = true)) {
@@ -226,10 +259,15 @@ class NotificationProcessor(
     suspend fun processNotification(parsed: ParsedNotification): List<NotificationItem> {
         // 0. Smart filtering: drop group summary placeholders & "3 messages from 2 chats" noise
         val hasStructured = parsed.structuredMessages.isNotEmpty() || parsed.rawMessages.isNotEmpty()
-        if (parsed.isGroupSummary && !hasStructured) {
+        if (parsed.isGroupSummary && (!hasStructured || isSummaryText(parsed.text, parsed.title, parsed.appName))) {
             return emptyList()
         }
         if (!hasStructured && isSummaryText(parsed.text, parsed.title, parsed.appName)) {
+            return emptyList()
+        }
+        if (!hasStructured && normalizeText(parsed.text).isEmpty() &&
+            (normalizeText(parsed.title).isEmpty() || normalizeText(parsed.title).equals(normalizeText(parsed.appName), ignoreCase = true))
+        ) {
             return emptyList()
         }
 

@@ -53,8 +53,15 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Tune
+import com.example.domain.engine.ExclusionRuleMatcher
 import com.example.ui.components.ClickableUrlText
+import com.example.ui.components.CompactNotificationBubble
+import com.example.ui.components.CompactSearchBar
+import com.example.ui.components.DateGroupHeader
+import com.example.ui.components.DateGroupedRow
+import com.example.ui.components.ExclusionRuleDialog
 import com.example.ui.components.NotificationDetailDialog
+import com.example.ui.components.groupNotificationsByDate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -93,6 +100,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -158,6 +166,7 @@ fun AppsScreen(
 
     var searchQuery by remember { mutableStateOf("") }
     var filterOnlyFavorites by remember { mutableStateOf(false) }
+    var showAppsFilters by rememberSaveable { mutableStateOf(false) }
     var selectedAppPackage by remember { mutableStateOf<String?>(null) }
     var selectedConversationKey by remember { mutableStateOf<String?>(null) }
 
@@ -286,49 +295,25 @@ fun AppsScreen(
                 .background(MaterialTheme.colorScheme.background)
                 .testTag("apps_screen")
         ) {
-            // Header Search & Filter
+            // Compact Search & Collapsible Filter Header
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 shadowElevation = 0.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("apps_search_input"),
-                        placeholder = {
-                            Text(
-                                text = "Search recorded apps...",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(Icons.Default.Search, contentDescription = "Search", tint = MaterialTheme.colorScheme.primary)
-                        },
-                        trailingIcon = {
-                            if (searchQuery.isNotBlank()) {
-                                IconButton(onClick = { searchQuery = "" }) {
-                                    Icon(Icons.Default.Close, contentDescription = "Clear", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                        },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = MaterialTheme.colorScheme.primary,
-                            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                            focusedContainerColor = MaterialTheme.colorScheme.surface,
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surface
-                        )
+                    CompactSearchBar(
+                        query = searchQuery,
+                        onQueryChange = { searchQuery = it },
+                        placeholder = "Search recorded apps...",
+                        searchTestTag = "apps_search_input",
+                        showFilterToggle = true,
+                        filtersExpanded = showAppsFilters,
+                        activeFilterCount = if (filterOnlyFavorites) 1 else 0,
+                        onToggleFilters = { showAppsFilters = !showAppsFilters },
+                        filterButtonTestTag = "apps_toggle_filters_button"
                     )
 
                     val isDarkTheme = MaterialTheme.colorScheme.surface.luminance() < 0.5f
@@ -336,93 +321,96 @@ fun AppsScreen(
                     val pinnedSelectedFg = if (isDarkTheme) Color(0xFFFDE68A) else OnWarningAmberContainer
                     val pinnedBorder = if (isDarkTheme) Color(0xFFD97706) else WarningAmber
 
-                    // Clean filter chips row
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        FilterChip(
-                            selected = !filterOnlyFavorites,
-                            onClick = { filterOnlyFavorites = false },
-                            label = {
-                                Text(
-                                    text = "All (${appGroups.size})",
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    fontWeight = if (!filterOnlyFavorites) FontWeight.SemiBold else FontWeight.Medium
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                            ),
-                            border = FilterChipDefaults.filterChipBorder(
-                                enabled = true,
+                    AnimatedVisibility(visible = showAppsFilters) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FilterChip(
                                 selected = !filterOnlyFavorites,
-                                borderColor = MaterialTheme.colorScheme.outline,
-                                selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
-                            )
-                        )
-
-                        FilterChip(
-                            selected = filterOnlyFavorites,
-                            onClick = { filterOnlyFavorites = !filterOnlyFavorites },
-                            label = {
-                                Text(
-                                    text = if (totalFavorites > 0) "Pinned ($totalFavorites)" else "Pinned",
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    fontWeight = if (filterOnlyFavorites) FontWeight.SemiBold else FontWeight.Medium
+                                onClick = { filterOnlyFavorites = false },
+                                label = {
+                                    Text(
+                                        text = "All (${appGroups.size})",
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        fontWeight = if (!filterOnlyFavorites) FontWeight.SemiBold else FontWeight.Medium
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = !filterOnlyFavorites,
+                                    borderColor = MaterialTheme.colorScheme.outline,
+                                    selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
                                 )
-                            },
-                            leadingIcon = {
+                            )
+
+                            FilterChip(
+                                selected = filterOnlyFavorites,
+                                onClick = { filterOnlyFavorites = !filterOnlyFavorites },
+                                label = {
+                                    Text(
+                                        text = if (totalFavorites > 0) "Pinned ($totalFavorites)" else "Pinned",
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        fontWeight = if (filterOnlyFavorites) FontWeight.SemiBold else FontWeight.Medium
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (filterOnlyFavorites) Icons.Default.Star else Icons.Default.StarBorder,
+                                        contentDescription = null,
+                                        tint = if (filterOnlyFavorites) pinnedBorder else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = pinnedSelectedBg,
+                                    selectedLabelColor = pinnedSelectedFg,
+                                    selectedLeadingIconColor = pinnedBorder
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = filterOnlyFavorites,
+                                    borderColor = MaterialTheme.colorScheme.outline,
+                                    selectedBorderColor = pinnedBorder
+                                ),
+                                modifier = Modifier.testTag("filter_favorites_chip")
+                            )
+
+                            Spacer(modifier = Modifier.weight(1f))
+
+                            TextButton(
+                                onClick = {
+                                    viewModel.loadDemoData()
+                                    Toast.makeText(context, "Loaded sample WhatsApp & social chats", Toast.LENGTH_SHORT).show()
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.testTag("apps_header_demo_button")
+                            ) {
                                 Icon(
-                                    imageVector = if (filterOnlyFavorites) Icons.Default.Star else Icons.Default.StarBorder,
+                                    Icons.Default.AutoAwesome,
                                     contentDescription = null,
-                                    tint = if (filterOnlyFavorites) pinnedBorder else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(16.dp)
                                 )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = pinnedSelectedBg,
-                                selectedLabelColor = pinnedSelectedFg,
-                                selectedLeadingIconColor = pinnedBorder
-                            ),
-                            border = FilterChipDefaults.filterChipBorder(
-                                enabled = true,
-                                selected = filterOnlyFavorites,
-                                borderColor = MaterialTheme.colorScheme.outline,
-                                selectedBorderColor = pinnedBorder
-                            ),
-                            modifier = Modifier.testTag("filter_favorites_chip")
-                        )
-
-                        Spacer(modifier = Modifier.weight(1f))
-
-                        TextButton(
-                            onClick = {
-                                viewModel.loadDemoData()
-                                Toast.makeText(context, "Loaded sample WhatsApp & social chats", Toast.LENGTH_SHORT).show()
-                            },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                            modifier = Modifier.testTag("apps_header_demo_button")
-                        ) {
-                            Icon(
-                                Icons.Default.AutoAwesome,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "Demo",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                softWrap = false
-                            )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "Demo",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
                     }
                 }
@@ -944,11 +932,28 @@ private fun AppDetailView(
 
     var detailTab by remember { mutableIntStateOf(if (conversations.isNotEmpty()) 1 else 0) } // 0: Notifications, 1: Chats
     var appSearchQuery by remember { mutableStateOf("") }
+    var showAppTools by rememberSaveable { mutableStateOf(false) }
+    var excludeDialogTarget by remember { mutableStateOf<NotificationItem?>(null) }
     var isSortNewestFirst by remember { mutableStateOf(true) }
     var isMultiSelectMode by remember { mutableStateOf(false) }
     val selectedIds = remember { mutableStateListOf<Long>() }
     var showDeleteAllDialog by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
+
+    excludeDialogTarget?.let { target ->
+        ExclusionRuleDialog(
+            initialPattern = ExclusionRuleMatcher.suggestPattern(target.title, target.text, target.appName),
+            initialPackageName = target.packageName,
+            initialAppName = target.appName,
+            initialDescription = "From ${target.appName}",
+            onDismiss = { excludeDialogTarget = null },
+            onSave = { pattern, matchType, pkg, desc ->
+                viewModel.addExclusionRule(pattern, matchType, pkg, desc)
+                excludeDialogTarget = null
+                Toast.makeText(context, "Exclusion rule created", Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
 
     val isFav = app?.isFavorite == true
     val appName = app?.appName ?: notifications.firstOrNull()?.appName ?: packageName
@@ -1199,90 +1204,87 @@ private fun AppDetailView(
             }
         }
 
-        // Compact Search & Sort Bar
+        // Compact Search & Collapsible Tools Bar
         Surface(
             color = MaterialTheme.colorScheme.surface,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = appSearchQuery,
-                        onValueChange = { appSearchQuery = it },
+            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                CompactSearchBar(
+                    query = appSearchQuery,
+                    onQueryChange = { appSearchQuery = it },
+                    placeholder = "Search in $appName...",
+                    searchTestTag = "app_detail_search_input",
+                    showFilterToggle = true,
+                    filtersExpanded = showAppTools,
+                    activeFilterCount = if (isMultiSelectMode) 1 else 0,
+                    onToggleFilters = { showAppTools = !showAppTools },
+                    filterButtonTestTag = "app_detail_tools_toggle"
+                )
+
+                AnimatedVisibility(visible = showAppTools) {
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .testTag("app_detail_search_input"),
-                        placeholder = {
-                            Text("Search in $appName...", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        },
-                        leadingIcon = {
-                            Icon(Icons.Default.Search, contentDescription = "Search", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                        },
-                        trailingIcon = {
-                            if (appSearchQuery.isNotBlank()) {
-                                IconButton(onClick = { appSearchQuery = "" }) {
-                                    Icon(Icons.Default.Close, contentDescription = "Clear", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
-                                }
-                            }
-                        },
-                        singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = MaterialTheme.colorScheme.primary,
-                            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                            focusedContainerColor = MaterialTheme.colorScheme.surface,
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surface
-                        )
-                    )
-
-                    OutlinedButton(
-                        onClick = { isSortNewestFirst = !isSortNewestFirst },
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                        modifier = Modifier.testTag("app_detail_sort_button"),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            .fillMaxWidth()
+                            .padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.Sort,
-                            contentDescription = "Sort",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = if (isSortNewestFirst) "Newest" else "Oldest",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-
-                    if (detailTab == 0) {
-                        OutlinedButton(
-                            onClick = {
-                                isMultiSelectMode = !isMultiSelectMode
-                                if (!isMultiSelectMode) selectedIds.clear()
+                        FilterChip(
+                            selected = false,
+                            onClick = { isSortNewestFirst = !isSortNewestFirst },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.Sort,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = {
+                                Text(
+                                    if (isSortNewestFirst) "Newest" else "Oldest",
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             },
                             shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(
-                                1.dp,
-                                if (isMultiSelectMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-                            ),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = if (isMultiSelectMode) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
-                            ),
-                            modifier = Modifier.testTag("app_detail_multiselect_toggle"),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                        ) {
-                            Text(
-                                text = if (isMultiSelectMode) "Done" else "Select",
-                                fontSize = 11.sp,
-                                color = if (isMultiSelectMode) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontWeight = FontWeight.SemiBold
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                            modifier = Modifier.testTag("app_detail_sort_button")
+                        )
+
+                        if (detailTab == 0) {
+                            FilterChip(
+                                selected = isMultiSelectMode,
+                                onClick = {
+                                    isMultiSelectMode = !isMultiSelectMode
+                                    if (!isMultiSelectMode) selectedIds.clear()
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        if (isMultiSelectMode) Icons.Default.CheckCircle else Icons.Default.SelectAll,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        if (isMultiSelectMode) "Done" else "Select",
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isMultiSelectMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                                ),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                ),
+                                modifier = Modifier.testTag("app_detail_multiselect_toggle")
                             )
                         }
                     }
@@ -1292,7 +1294,7 @@ private fun AppDetailView(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 8.dp),
+                            .padding(top = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -1352,41 +1354,59 @@ private fun AppDetailView(
                 }
             }
         }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f), thickness = 1.dp)
 
         // Body Content
         if (detailTab == 0) {
-            // Notifications List
+            val groupedAppRows = remember(filteredNotifications) {
+                groupNotificationsByDate(filteredNotifications)
+            }
+            // Notifications List (same date-grouped minimalist bubbles as Home)
             if (filteredNotifications.isEmpty()) {
                 EmptyStateView(message = "No notifications found in $appName.")
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(filteredNotifications, key = { it.id }) { item ->
-                        val isSelected = selectedIds.contains(item.id)
-                        AppNotificationDetailCard(
-                            item = item,
-                            isMultiSelectMode = isMultiSelectMode,
-                            isSelected = isSelected,
-                            onToggleSelection = {
-                                if (isSelected) selectedIds.remove(item.id)
-                                else selectedIds.add(item.id)
-                            },
-                            onCopy = {
-                                val text = "${item.title}\n${item.text}"
-                                copyToClipboard(context, "Notification", text)
-                            },
-                            onShare = {
-                                val text = "[${item.appName}] ${item.title}: ${item.text}"
-                                shareExport(context, text, "text/plain", "notification.txt")
-                            },
-                            onDelete = {
-                                viewModel.deleteNotification(item.id)
-                                Toast.makeText(context, "Notification deleted", Toast.LENGTH_SHORT).show()
+                    items(
+                        items = groupedAppRows,
+                        key = { row ->
+                            when (row) {
+                                is DateGroupedRow.DateHeader -> row.key
+                                is DateGroupedRow.MessageRow -> "app_msg_${row.item.id}"
                             }
-                        )
+                        }
+                    ) { row ->
+                        when (row) {
+                            is DateGroupedRow.DateHeader -> DateGroupHeader(row.label)
+                            is DateGroupedRow.MessageRow -> {
+                                val item = row.item
+                                val isSelected = selectedIds.contains(item.id)
+                                CompactNotificationBubble(
+                                    item = item,
+                                    isSelected = isSelected,
+                                    isMultiSelectMode = isMultiSelectMode,
+                                    onToggleSelect = {
+                                        if (isSelected) selectedIds.remove(item.id)
+                                        else selectedIds.add(item.id)
+                                    },
+                                    onDelete = {
+                                        viewModel.deleteNotification(item.id)
+                                        Toast.makeText(context, "Notification deleted", Toast.LENGTH_SHORT).show()
+                                    },
+                                    showAppName = false,
+                                    showAppIcon = true,
+                                    testTagPrefix = "app_notification_card",
+                                    onExcludeSimilar = { excludeDialogTarget = item },
+                                    onDisableApp = {
+                                        viewModel.disableRecordingForApp(item.packageName, item.appName)
+                                        Toast.makeText(context, "Disabled recording for ${item.appName}", Toast.LENGTH_SHORT).show()
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1457,11 +1477,28 @@ private fun ChatThreadDetailView(
     BackHandler(onBack = onBack)
 
     var chatSearchQuery by remember { mutableStateOf("") }
+    var showChatTools by rememberSaveable { mutableStateOf(false) }
+    var excludeDialogTarget by remember { mutableStateOf<NotificationItem?>(null) }
     var isSortNewestFirst by remember { mutableStateOf(false) } // Default false -> oldest first for natural chat reading!
     var isMultiSelectMode by remember { mutableStateOf(false) }
     val selectedIds = remember { mutableStateListOf<Long>() }
     var showDeleteChatDialog by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
+
+    excludeDialogTarget?.let { target ->
+        ExclusionRuleDialog(
+            initialPattern = ExclusionRuleMatcher.suggestPattern(target.title, target.text, target.appName),
+            initialPackageName = target.packageName,
+            initialAppName = target.appName,
+            initialDescription = "From ${target.appName}",
+            onDismiss = { excludeDialogTarget = null },
+            onSave = { pattern, matchType, pkg, desc ->
+                viewModel.addExclusionRule(pattern, matchType, pkg, desc)
+                excludeDialogTarget = null
+                Toast.makeText(context, "Exclusion rule created", Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
 
     val convName = conversation?.conversationName ?: notifications.firstOrNull()?.conversationName ?: "Chat Thread"
     val appName = conversation?.appName ?: notifications.firstOrNull()?.appName ?: "App"
@@ -1613,89 +1650,86 @@ private fun ChatThreadDetailView(
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), thickness = 1.dp)
 
-        // Compact In-chat Search & Options Toolbar
+        // Compact In-chat Search & Collapsible Tools Toolbar
         Surface(
             color = MaterialTheme.colorScheme.surface,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = chatSearchQuery,
-                        onValueChange = { chatSearchQuery = it },
+            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                CompactSearchBar(
+                    query = chatSearchQuery,
+                    onQueryChange = { chatSearchQuery = it },
+                    placeholder = "Search messages...",
+                    searchTestTag = "chat_search_input",
+                    showFilterToggle = true,
+                    filtersExpanded = showChatTools,
+                    activeFilterCount = if (isMultiSelectMode) 1 else 0,
+                    onToggleFilters = { showChatTools = !showChatTools },
+                    filterButtonTestTag = "chat_tools_toggle"
+                )
+
+                AnimatedVisibility(visible = showChatTools) {
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .testTag("chat_search_input"),
-                        placeholder = {
-                            Text("Search messages...", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        },
-                        leadingIcon = {
-                            Icon(Icons.Default.Search, contentDescription = "Search", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                        },
-                        trailingIcon = {
-                            if (chatSearchQuery.isNotBlank()) {
-                                IconButton(onClick = { chatSearchQuery = "" }) {
-                                    Icon(Icons.Default.Close, contentDescription = "Clear", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
-                                }
-                            }
-                        },
-                        singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = MaterialTheme.colorScheme.primary,
-                            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                            focusedContainerColor = MaterialTheme.colorScheme.surface,
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surface
-                        )
-                    )
-
-                    OutlinedButton(
-                        onClick = { isSortNewestFirst = !isSortNewestFirst },
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                        modifier = Modifier.testTag("chat_sort_button"),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            .fillMaxWidth()
+                            .padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.Sort,
-                            contentDescription = "Sort",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
+                        FilterChip(
+                            selected = false,
+                            onClick = { isSortNewestFirst = !isSortNewestFirst },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.Sort,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = {
+                                Text(
+                                    if (isSortNewestFirst) "Newest" else "Oldest",
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                            modifier = Modifier.testTag("chat_sort_button")
                         )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = if (isSortNewestFirst) "Newest" else "Oldest",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
 
-                    OutlinedButton(
-                        onClick = {
-                            isMultiSelectMode = !isMultiSelectMode
-                            if (!isMultiSelectMode) selectedIds.clear()
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(
-                            1.dp,
-                            if (isMultiSelectMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-                        ),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = if (isMultiSelectMode) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
-                        ),
-                        modifier = Modifier.testTag("chat_multiselect_toggle"),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            text = if (isMultiSelectMode) "Done" else "Select",
-                            fontSize = 11.sp,
-                            color = if (isMultiSelectMode) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontWeight = FontWeight.SemiBold
+                        FilterChip(
+                            selected = isMultiSelectMode,
+                            onClick = {
+                                isMultiSelectMode = !isMultiSelectMode
+                                if (!isMultiSelectMode) selectedIds.clear()
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    if (isMultiSelectMode) Icons.Default.CheckCircle else Icons.Default.SelectAll,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = {
+                                Text(
+                                    if (isMultiSelectMode) "Done" else "Select",
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isMultiSelectMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                            ),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            ),
+                            modifier = Modifier.testTag("chat_multiselect_toggle")
                         )
                     }
                 }
@@ -1704,7 +1738,7 @@ private fun ChatThreadDetailView(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 8.dp),
+                            .padding(top = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -1764,8 +1798,12 @@ private fun ChatThreadDetailView(
                 }
             }
         }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f), thickness = 1.dp)
 
-        // Message Thread Stream (Chat Bubble Layout)
+        // Message Thread Stream (same date-grouped minimalist bubbles as Home)
+        val groupedChatRows = remember(filteredMessages) {
+            groupNotificationsByDate(filteredMessages)
+        }
         if (filteredMessages.isEmpty()) {
             EmptyStateView(message = "No messages found in this chat thread.")
         } else {
@@ -1773,31 +1811,46 @@ private fun ChatThreadDetailView(
                 modifier = Modifier
                     .fillMaxSize()
                     .testTag("chat_messages_list"),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(filteredMessages, key = { it.id }) { item ->
-                    val isSelected = selectedIds.contains(item.id)
-                    ChatMessageBubble(
-                        item = item,
-                        isMultiSelectMode = isMultiSelectMode,
-                        isSelected = isSelected,
-                        onToggleSelection = {
-                            if (isSelected) selectedIds.remove(item.id)
-                            else selectedIds.add(item.id)
-                        },
-                        onCopy = {
-                            copyToClipboard(context, "Message", item.text)
-                        },
-                        onShare = {
-                            val text = "${item.sender ?: item.title}: ${item.text}"
-                            shareExport(context, text, "text/plain", "message.txt")
-                        },
-                        onDelete = {
-                            viewModel.deleteNotification(item.id)
-                            Toast.makeText(context, "Message deleted", Toast.LENGTH_SHORT).show()
+                items(
+                    items = groupedChatRows,
+                    key = { row ->
+                        when (row) {
+                            is DateGroupedRow.DateHeader -> row.key
+                            is DateGroupedRow.MessageRow -> "chat_msg_${row.item.id}"
                         }
-                    )
+                    }
+                ) { row ->
+                    when (row) {
+                        is DateGroupedRow.DateHeader -> DateGroupHeader(row.label)
+                        is DateGroupedRow.MessageRow -> {
+                            val item = row.item
+                            val isSelected = selectedIds.contains(item.id)
+                            CompactNotificationBubble(
+                                item = item,
+                                isSelected = isSelected,
+                                isMultiSelectMode = isMultiSelectMode,
+                                onToggleSelect = {
+                                    if (isSelected) selectedIds.remove(item.id)
+                                    else selectedIds.add(item.id)
+                                },
+                                onDelete = {
+                                    viewModel.deleteNotification(item.id)
+                                    Toast.makeText(context, "Message deleted", Toast.LENGTH_SHORT).show()
+                                },
+                                showAppName = false,
+                                showAppIcon = true,
+                                testTagPrefix = "message_bubble",
+                                onExcludeSimilar = { excludeDialogTarget = item },
+                                onDisableApp = {
+                                    viewModel.disableRecordingForApp(item.packageName, item.appName)
+                                    Toast.makeText(context, "Disabled recording for ${item.appName}", Toast.LENGTH_SHORT).show()
+                                }
+                            )
+                        }
+                    }
                 }
             }
         }
