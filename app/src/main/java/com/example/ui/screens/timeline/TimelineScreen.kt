@@ -78,9 +78,14 @@ import com.example.ui.components.CompactNotificationBubble
 import com.example.ui.components.CompactSearchBar
 import com.example.ui.components.DateGroupHeader
 import com.example.ui.components.DateGroupedRow
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.paging.LoadState
+import androidx.paging.compose.collectAsLazyPagingItems
+import androidx.paging.compose.itemKey
 import com.example.ui.components.ExclusionRuleDialog
 import com.example.ui.components.MultiSelectActionBar
 import com.example.ui.components.copyTextToClipboard
+import com.example.ui.components.dateKeyAndLabel
 import com.example.ui.components.groupNotificationsByDate
 import com.example.ui.components.shareTextContent
 
@@ -92,6 +97,7 @@ fun TimelineScreen(
 ) {
     val context = LocalContext.current
     val timelineState by viewModel.timelineState.collectAsStateWithLifecycle()
+    val pagedItems = viewModel.pagedTimeline.collectAsLazyPagingItems()
     var excludeDialogTarget by remember { mutableStateOf<NotificationItem?>(null) }
     var showSenderMenu by remember { mutableStateOf(false) }
     var filtersExpanded by rememberSaveable { mutableStateOf(false) }
@@ -108,11 +114,6 @@ fun TimelineScreen(
             timelineState.selectedPackage != null,
             timelineState.selectedSender != null
         ).count { it }
-    }
-
-    // Group notifications into minimalist date sections
-    val groupedRows = remember(timelineState.notifications) {
-        groupNotificationsByDate(timelineState.notifications)
     }
 
     excludeDialogTarget?.let { target ->
@@ -403,19 +404,20 @@ fun TimelineScreen(
 
         // Multi-Select Bar (Copy, Share, Delete, All/None, Close)
         AnimatedVisibility(visible = timelineState.isMultiSelectMode) {
+            val loadedItems = pagedItems.itemSnapshotList.items
             MultiSelectActionBar(
                 selectedCount = timelineState.selectedIds.size,
-                totalCount = timelineState.notifications.size,
+                totalCount = loadedItems.size,
                 onToggleSelectAll = {
-                    if (timelineState.selectedIds.size == timelineState.notifications.size && timelineState.notifications.isNotEmpty()) {
+                    if (timelineState.selectedIds.size == loadedItems.size && loadedItems.isNotEmpty()) {
                         viewModel.clearSelection()
                         viewModel.toggleMultiSelectMode()
                     } else {
-                        viewModel.selectAll(timelineState.notifications.map { it.id })
+                        viewModel.selectAll(loadedItems.map { it.id })
                     }
                 },
                 onCopy = {
-                    val selectedItems = timelineState.notifications.filter {
+                    val selectedItems = loadedItems.filter {
                         timelineState.selectedIds.contains(it.id)
                     }
                     if (selectedItems.isNotEmpty()) {
@@ -428,7 +430,7 @@ fun TimelineScreen(
                     }
                 },
                 onShare = {
-                    val selectedItems = timelineState.notifications.filter {
+                    val selectedItems = loadedItems.filter {
                         timelineState.selectedIds.contains(it.id)
                     }
                     if (selectedItems.isNotEmpty()) {
@@ -445,8 +447,9 @@ fun TimelineScreen(
             )
         }
 
-        // Minimalist Date-Grouped Bubble List or Empty State
-        if (timelineState.notifications.isEmpty()) {
+        // Minimalist Date-Grouped Paged Bubble List or Empty State
+        val isRefreshing = pagedItems.loadState.refresh is LoadState.Loading
+        if (pagedItems.itemCount == 0 && !isRefreshing) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -489,6 +492,13 @@ fun TimelineScreen(
                     )
                 }
             }
+        } else if (pagedItems.itemCount == 0 && isRefreshing) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
+            }
         } else {
             LazyColumn(
                 modifier = Modifier
@@ -498,35 +508,71 @@ fun TimelineScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(
-                    items = groupedRows,
-                    key = { row ->
-                        when (row) {
-                            is DateGroupedRow.DateHeader -> row.key
-                            is DateGroupedRow.MessageRow -> "msg_${row.item.id}"
+                    count = pagedItems.itemCount,
+                    key = pagedItems.itemKey { "msg_${it.id}" }
+                ) { index ->
+                    val item = pagedItems[index] ?: return@items
+                    val (dateKey, dateLabel) = dateKeyAndLabel(item.timestamp)
+                    val prevDateKey = if (index > 0) {
+                        pagedItems.peek(index - 1)?.let { dateKeyAndLabel(it.timestamp).first }
+                    } else null
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (dateKey != prevDateKey) {
+                            DateGroupHeader(dateLabel)
                         }
-                    }
-                ) { row ->
-                    when (row) {
-                        is DateGroupedRow.DateHeader -> DateGroupHeader(row.label)
-                        is DateGroupedRow.MessageRow -> NotificationBubble(
-                            item = row.item,
-                            isSelected = timelineState.selectedIds.contains(row.item.id),
+                        NotificationBubble(
+                            item = item,
+                            isSelected = timelineState.selectedIds.contains(item.id),
                             isMultiSelectMode = timelineState.isMultiSelectMode,
-                            onToggleSelect = { viewModel.toggleSelection(row.item.id) },
-                            onDelete = { viewModel.deleteNotification(row.item.id) },
-                            onFilterApp = { viewModel.setSelectedPackage(row.item.packageName) },
-                            onFilterSender = { row.item.sender?.let(viewModel::setSelectedSender) },
-                            onExcludeSimilar = { excludeDialogTarget = row.item },
+                            onToggleSelect = { viewModel.toggleSelection(item.id) },
+                            onDelete = { viewModel.deleteNotification(item.id) },
+                            onFilterApp = { viewModel.setSelectedPackage(item.packageName) },
+                            onFilterSender = { item.sender?.let(viewModel::setSelectedSender) },
+                            onExcludeSimilar = { excludeDialogTarget = item },
                             onDisableApp = {
-                                viewModel.disableRecordingForApp(row.item.packageName, row.item.appName)
+                                viewModel.disableRecordingForApp(item.packageName, item.appName)
                                 Toast.makeText(
                                     context,
-                                    "Disabled recording for ${row.item.appName}",
+                                    "Disabled recording for ${item.appName}",
                                     Toast.LENGTH_SHORT
                                 ).show()
                             }
                         )
                     }
+                }
+
+                when (pagedItems.loadState.append) {
+                    is LoadState.Loading -> {
+                        item(key = "paging_loading_footer") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 12.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(22.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            }
+                        }
+                    }
+                    is LoadState.Error -> {
+                        item(key = "paging_error_footer") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp),
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                TextButton(onClick = { pagedItems.retry() }) {
+                                    Text("Could not load more • Retry")
+                                }
+                            }
+                        }
+                    }
+                    else -> Unit
                 }
             }
         }

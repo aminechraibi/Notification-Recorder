@@ -27,10 +27,15 @@ import com.example.domain.model.ChatPolicy
 import com.example.domain.model.ExclusionMatchType
 import com.example.domain.model.ExclusionRule
 import com.example.domain.model.NotificationItem
+import androidx.paging.PagingData
+import androidx.paging.cachedIn
+import androidx.paging.filter
+import com.example.data.media.MediaCaptureManager
 import com.example.domain.model.NotificationType
 import com.example.domain.model.RecorderHealth
 import com.example.domain.model.RecordingPolicy
 import com.example.service.NotificationRecorderService
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +45,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.util.Calendar
@@ -73,12 +79,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val preferencesRepository = PreferencesRepository(context)
     val diagnosticsLogger: DiagnosticsLogger = DiagnosticsLogger.getInstance(context)
 
+    val mediaCaptureManager = MediaCaptureManager(
+        context = context,
+        attachmentDao = database.attachmentDao(),
+        logger = diagnosticsLogger
+    )
+
     val notificationProcessor = NotificationProcessor(
         context = context,
         notificationDao = database.notificationDao(),
         policyDao = database.policyDao(),
         exclusionRuleDao = database.exclusionRuleDao(),
-        preferencesRepository = preferencesRepository
+        preferencesRepository = preferencesRepository,
+        attachmentDao = database.attachmentDao(),
+        mediaCaptureManager = mediaCaptureManager
     )
 
     val appDisplayName: String by lazy {
@@ -183,7 +197,110 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isMultiSelectMode = MutableStateFlow(false)
     val isMultiSelectMode: StateFlow<Boolean> = _isMultiSelectMode.asStateFlow()
 
-    // Filtered Notifications Stream
+    val mediaAttachmentCount: StateFlow<Int> = repository.attachmentCount
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    val totalMediaSizeBytes: StateFlow<Long> = repository.totalMediaSizeBytes
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0L)
+
+    private data class TimelineQuerySpec(
+        val query: String,
+        val type: NotificationType?,
+        val dateFilter: DateFilter,
+        val pkg: String?,
+        val sender: String?,
+        val newestFirst: Boolean
+    )
+
+    /**
+     * Infinite-scrolling Room Paging 3 stream for the main Timeline.
+     * Loads records in small batches (pageSize=30) directly from SQLite as the user scrolls.
+     */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val pagedTimeline: Flow<PagingData<NotificationItem>> = combine(
+        _searchQuery,
+        _selectedType,
+        _selectedDateFilter,
+        _selectedPackage,
+        _selectedSender,
+        _isSortNewestFirst
+    ) { params ->
+        TimelineQuerySpec(
+            query = params[0] as String,
+            type = params[1] as NotificationType?,
+            dateFilter = params[2] as DateFilter,
+            pkg = params[3] as String?,
+            sender = params[4] as String?,
+            newestFirst = params[5] as Boolean
+        )
+    }.flatMapLatest { spec ->
+        val (minTs, maxTs) = dateRangeFor(spec.dateFilter)
+        repository.getPagedNotifications(
+            query = spec.query,
+            type = spec.type,
+            packageName = spec.pkg,
+            sender = spec.sender,
+            minTimestamp = minTs,
+            maxTimestamp = maxTs,
+            newestFirst = spec.newestFirst,
+            pageSize = 30
+        ).map { pagingData ->
+            pagingData.filter { !NotificationProcessor.isRedundantSummaryOrEmpty(it) }
+        }
+    }.cachedIn(viewModelScope)
+
+    fun pagedAppNotifications(
+        packageName: String,
+        query: String,
+        newestFirst: Boolean
+    ): Flow<PagingData<NotificationItem>> {
+        return repository.getPagedNotifications(
+            query = query,
+            packageName = packageName,
+            newestFirst = newestFirst,
+            pageSize = 30
+        ).map { pagingData ->
+            pagingData.filter { !NotificationProcessor.isRedundantSummaryOrEmpty(it) }
+        }
+    }
+
+    fun pagedChatMessages(
+        packageName: String,
+        conversationId: String,
+        query: String,
+        newestFirst: Boolean
+    ): Flow<PagingData<NotificationItem>> {
+        return repository.getPagedNotifications(
+            query = query,
+            packageName = packageName,
+            conversationId = conversationId,
+            newestFirst = newestFirst,
+            pageSize = 30
+        ).map { pagingData ->
+            pagingData.filter { !NotificationProcessor.isRedundantSummaryOrEmpty(it) }
+        }
+    }
+
+    private fun dateRangeFor(dateFilter: DateFilter): Pair<Long?, Long?> {
+        if (dateFilter == DateFilter.ALL) return null to null
+        val calendar = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val todayStart = calendar.timeInMillis
+        val yesterdayStart = todayStart - 86_400_000L
+        val last7DaysStart = todayStart - (6 * 86_400_000L)
+        return when (dateFilter) {
+            DateFilter.ALL -> null to null
+            DateFilter.TODAY -> todayStart to null
+            DateFilter.YESTERDAY -> yesterdayStart to todayStart
+            DateFilter.LAST_7_DAYS -> last7DaysStart to null
+        }
+    }
+
+    // Filtered Notifications Stream (used by Apps/Chats summary grouping and bulk exports)
     val timelineState: StateFlow<TimelineUiState> = combine(
         _searchQuery.flatMapLatest { query -> repository.searchNotifications(query) },
         _searchQuery,

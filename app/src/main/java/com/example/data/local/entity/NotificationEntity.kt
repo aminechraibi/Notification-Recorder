@@ -15,7 +15,9 @@ import com.example.domain.model.RecordingPolicy
         Index("conversationId"),
         Index("notificationKey"),
         Index("fingerprint"),
-        Index("expiresAt")
+        Index("expiresAt"),
+        Index(value = ["packageName", "timestamp"]),
+        Index(value = ["packageName", "conversationId", "timestamp"])
     ]
 )
 data class NotificationEntity(

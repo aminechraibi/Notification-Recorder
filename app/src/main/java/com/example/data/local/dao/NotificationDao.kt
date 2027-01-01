@@ -1,10 +1,13 @@
 package com.example.data.local.dao
 
+import androidx.paging.PagingSource
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import com.example.data.local.entity.NotificationEntity
+import com.example.data.local.entity.NotificationWithAttachments
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -12,6 +15,91 @@ interface NotificationDao {
 
     @Query("SELECT * FROM notifications ORDER BY timestamp DESC")
     fun getAllNotifications(): Flow<List<NotificationEntity>>
+
+    @Transaction
+    @Query("SELECT * FROM notifications ORDER BY timestamp DESC")
+    fun getAllNotificationsWithAttachments(): Flow<List<NotificationWithAttachments>>
+
+    @Transaction
+    @Query("""
+        SELECT * FROM notifications
+        WHERE (:query = '' OR title LIKE '%' || :query || '%'
+            OR text LIKE '%' || :query || '%'
+            OR appName LIKE '%' || :query || '%'
+            OR sender LIKE '%' || :query || '%'
+            OR conversationName LIKE '%' || :query || '%')
+          AND (:type IS NULL OR type = :type)
+          AND (:packageName IS NULL OR packageName = :packageName)
+          AND (:conversationId IS NULL OR conversationId = :conversationId)
+          AND (:sender IS NULL OR LOWER(COALESCE(sender, '')) = LOWER(:sender))
+          AND (:minTimestamp IS NULL OR timestamp >= :minTimestamp)
+          AND (:maxTimestamp IS NULL OR timestamp < :maxTimestamp)
+          AND TRIM(COALESCE(text, '')) != ''
+        ORDER BY timestamp DESC, id DESC
+    """)
+    fun getPagedNotificationsDesc(
+        query: String,
+        type: String?,
+        packageName: String?,
+        conversationId: String?,
+        sender: String?,
+        minTimestamp: Long?,
+        maxTimestamp: Long?
+    ): PagingSource<Int, NotificationWithAttachments>
+
+    @Transaction
+    @Query("""
+        SELECT * FROM notifications
+        WHERE (:query = '' OR title LIKE '%' || :query || '%'
+            OR text LIKE '%' || :query || '%'
+            OR appName LIKE '%' || :query || '%'
+            OR sender LIKE '%' || :query || '%'
+            OR conversationName LIKE '%' || :query || '%')
+          AND (:type IS NULL OR type = :type)
+          AND (:packageName IS NULL OR packageName = :packageName)
+          AND (:conversationId IS NULL OR conversationId = :conversationId)
+          AND (:sender IS NULL OR LOWER(COALESCE(sender, '')) = LOWER(:sender))
+          AND (:minTimestamp IS NULL OR timestamp >= :minTimestamp)
+          AND (:maxTimestamp IS NULL OR timestamp < :maxTimestamp)
+          AND TRIM(COALESCE(text, '')) != ''
+        ORDER BY timestamp ASC, id ASC
+    """)
+    fun getPagedNotificationsAsc(
+        query: String,
+        type: String?,
+        packageName: String?,
+        conversationId: String?,
+        sender: String?,
+        minTimestamp: Long?,
+        maxTimestamp: Long?
+    ): PagingSource<Int, NotificationWithAttachments>
+
+    @Transaction
+    @Query("""
+        SELECT * FROM notifications
+        WHERE (:query = '' OR title LIKE '%' || :query || '%'
+            OR text LIKE '%' || :query || '%'
+            OR appName LIKE '%' || :query || '%'
+            OR sender LIKE '%' || :query || '%'
+            OR conversationName LIKE '%' || :query || '%')
+          AND (:type IS NULL OR type = :type)
+          AND (:packageName IS NULL OR packageName = :packageName)
+          AND (:conversationId IS NULL OR conversationId = :conversationId)
+          AND (:sender IS NULL OR LOWER(COALESCE(sender, '')) = LOWER(:sender))
+          AND (:minTimestamp IS NULL OR timestamp >= :minTimestamp)
+          AND (:maxTimestamp IS NULL OR timestamp < :maxTimestamp)
+          AND TRIM(COALESCE(text, '')) != ''
+        ORDER BY timestamp DESC, id DESC
+    """)
+    suspend fun getFilteredNotificationsOnce(
+        query: String,
+        type: String?,
+        packageName: String?,
+        conversationId: String?,
+        sender: String?,
+        minTimestamp: Long?,
+        maxTimestamp: Long?
+    ): List<NotificationWithAttachments>
 
     @Query("""
         SELECT n.* FROM notifications n
@@ -43,6 +131,9 @@ interface NotificationDao {
 
     @Query("SELECT DISTINCT packageName FROM notifications ORDER BY packageName ASC")
     fun getRecordedPackages(): Flow<List<String>>
+
+    @Query("SELECT DISTINCT sender FROM notifications WHERE sender IS NOT NULL AND TRIM(sender) != '' ORDER BY sender ASC")
+    fun observeDistinctSenders(): Flow<List<String>>
 
     @Query("SELECT * FROM notifications WHERE fingerprint = :fingerprint LIMIT 1")
     suspend fun findByFingerprint(fingerprint: String): NotificationEntity?

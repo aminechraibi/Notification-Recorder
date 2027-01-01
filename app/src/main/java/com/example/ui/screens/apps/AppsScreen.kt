@@ -61,8 +61,13 @@ import com.example.ui.components.DateGroupHeader
 import com.example.ui.components.DateGroupedRow
 import com.example.ui.components.ExclusionRuleDialog
 import com.example.ui.components.MultiSelectActionBar
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.paging.LoadState
+import androidx.paging.compose.collectAsLazyPagingItems
+import androidx.paging.compose.itemKey
 import com.example.ui.components.NotificationDetailDialog
 import com.example.ui.components.copyTextToClipboard
+import com.example.ui.components.dateKeyAndLabel
 import com.example.ui.components.groupNotificationsByDate
 import com.example.ui.components.shareTextContent
 import androidx.compose.material3.AlertDialog
@@ -1565,12 +1570,18 @@ private fun AppDetailView(
 
         // Body Content
         if (detailTab == 0) {
-            val groupedAppRows = remember(filteredNotifications) {
-                groupNotificationsByDate(filteredNotifications)
+            val pagedAppFlow = remember(packageName, appSearchQuery, isSortNewestFirst) {
+                viewModel.pagedAppNotifications(packageName, appSearchQuery, isSortNewestFirst)
             }
-            // Notifications List (same date-grouped minimalist bubbles as Home)
-            if (filteredNotifications.isEmpty()) {
+            val pagedAppItems = pagedAppFlow.collectAsLazyPagingItems()
+            val isAppRefreshing = pagedAppItems.loadState.refresh is LoadState.Loading
+            // Notifications List (infinite Room Paging 3 with date-grouped minimalist bubbles)
+            if (pagedAppItems.itemCount == 0 && !isAppRefreshing) {
                 EmptyStateView(message = "No notifications found in $appName.")
+            } else if (pagedAppItems.itemCount == 0 && isAppRefreshing) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
+                }
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
@@ -1578,40 +1589,52 @@ private fun AppDetailView(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(
-                        items = groupedAppRows,
-                        key = { row ->
-                            when (row) {
-                                is DateGroupedRow.DateHeader -> row.key
-                                is DateGroupedRow.MessageRow -> "app_msg_${row.item.id}"
+                        count = pagedAppItems.itemCount,
+                        key = pagedAppItems.itemKey { "app_msg_${it.id}" }
+                    ) { index ->
+                        val item = pagedAppItems[index] ?: return@items
+                        val (dateKey, dateLabel) = dateKeyAndLabel(item.timestamp)
+                        val prevDateKey = if (index > 0) {
+                            pagedAppItems.peek(index - 1)?.let { dateKeyAndLabel(it.timestamp).first }
+                        } else null
+                        val isSelected = selectedIds.contains(item.id)
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (dateKey != prevDateKey) {
+                                DateGroupHeader(dateLabel)
                             }
+                            CompactNotificationBubble(
+                                item = item,
+                                isSelected = isSelected,
+                                isMultiSelectMode = isMultiSelectMode,
+                                onToggleSelect = {
+                                    if (isSelected) selectedIds.remove(item.id)
+                                    else selectedIds.add(item.id)
+                                },
+                                onDelete = {
+                                    viewModel.deleteNotification(item.id)
+                                    Toast.makeText(context, "Notification deleted", Toast.LENGTH_SHORT).show()
+                                },
+                                showAppName = false,
+                                showAppIcon = true,
+                                testTagPrefix = "app_notification_card",
+                                onExcludeSimilar = { excludeDialogTarget = item },
+                                onDisableApp = {
+                                    viewModel.disableRecordingForApp(item.packageName, item.appName)
+                                    Toast.makeText(context, "Disabled recording for ${item.appName}", Toast.LENGTH_SHORT).show()
+                                }
+                            )
                         }
-                    ) { row ->
-                        when (row) {
-                            is DateGroupedRow.DateHeader -> DateGroupHeader(row.label)
-                            is DateGroupedRow.MessageRow -> {
-                                val item = row.item
-                                val isSelected = selectedIds.contains(item.id)
-                                CompactNotificationBubble(
-                                    item = item,
-                                    isSelected = isSelected,
-                                    isMultiSelectMode = isMultiSelectMode,
-                                    onToggleSelect = {
-                                        if (isSelected) selectedIds.remove(item.id)
-                                        else selectedIds.add(item.id)
-                                    },
-                                    onDelete = {
-                                        viewModel.deleteNotification(item.id)
-                                        Toast.makeText(context, "Notification deleted", Toast.LENGTH_SHORT).show()
-                                    },
-                                    showAppName = false,
-                                    showAppIcon = true,
-                                    testTagPrefix = "app_notification_card",
-                                    onExcludeSimilar = { excludeDialogTarget = item },
-                                    onDisableApp = {
-                                        viewModel.disableRecordingForApp(item.packageName, item.appName)
-                                        Toast.makeText(context, "Disabled recording for ${item.appName}", Toast.LENGTH_SHORT).show()
-                                    }
-                                )
+                    }
+
+                    if (pagedAppItems.loadState.append is LoadState.Loading) {
+                        item(key = "app_paging_loading") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 12.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
                             }
                         }
                     }
@@ -2032,34 +2055,43 @@ private fun ChatThreadDetailView(
             )
         }
 
-        // Message Thread Stream (same date-grouped minimalist bubbles as Home)
-        val groupedChatRows = remember(filteredMessages) {
-            groupNotificationsByDate(filteredMessages)
-        }
-        if (filteredMessages.isEmpty()) {
-            EmptyStateView(message = "No messages found in this chat thread.")
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .testTag("chat_messages_list"),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(
-                    items = groupedChatRows,
-                    key = { row ->
-                        when (row) {
-                            is DateGroupedRow.DateHeader -> row.key
-                            is DateGroupedRow.MessageRow -> "chat_msg_${row.item.id}"
-                        }
-                    }
-                ) { row ->
-                    when (row) {
-                        is DateGroupedRow.DateHeader -> DateGroupHeader(row.label)
-                        is DateGroupedRow.MessageRow -> {
-                            val item = row.item
-                            val isSelected = selectedIds.contains(item.id)
+        // Message Thread Stream (infinite Room Paging 3 with date-grouped minimalist bubbles)
+        val chatPkg = conversation?.packageName ?: notifications.firstOrNull()?.packageName
+        val chatConvId = conversation?.conversationId ?: notifications.firstOrNull()?.conversationId
+        if (chatPkg != null && chatConvId != null) {
+            val pagedChatFlow = remember(chatPkg, chatConvId, chatSearchQuery, isSortNewestFirst) {
+                viewModel.pagedChatMessages(chatPkg, chatConvId, chatSearchQuery, isSortNewestFirst)
+            }
+            val pagedChatItems = pagedChatFlow.collectAsLazyPagingItems()
+            val isChatRefreshing = pagedChatItems.loadState.refresh is LoadState.Loading
+            if (pagedChatItems.itemCount == 0 && !isChatRefreshing) {
+                EmptyStateView(message = "No messages found in this chat thread.")
+            } else if (pagedChatItems.itemCount == 0 && isChatRefreshing) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("chat_messages_list"),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(
+                        count = pagedChatItems.itemCount,
+                        key = pagedChatItems.itemKey { "chat_msg_${it.id}" }
+                    ) { index ->
+                        val item = pagedChatItems[index] ?: return@items
+                        val (dateKey, dateLabel) = dateKeyAndLabel(item.timestamp)
+                        val prevDateKey = if (index > 0) {
+                            pagedChatItems.peek(index - 1)?.let { dateKeyAndLabel(it.timestamp).first }
+                        } else null
+                        val isSelected = selectedIds.contains(item.id)
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (dateKey != prevDateKey) {
+                                DateGroupHeader(dateLabel)
+                            }
                             CompactNotificationBubble(
                                 item = item,
                                 isSelected = isSelected,
@@ -2083,8 +2115,23 @@ private fun ChatThreadDetailView(
                             )
                         }
                     }
+
+                    if (pagedChatItems.loadState.append is LoadState.Loading) {
+                        item(key = "chat_paging_loading") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 12.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                            }
+                        }
+                    }
                 }
             }
+        } else {
+            EmptyStateView(message = "No messages found in this chat thread.")
         }
     }
 

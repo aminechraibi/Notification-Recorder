@@ -44,6 +44,33 @@ enum class RetentionPreset(val hours: Long, val label: String) {
     }
 }
 
+enum class MediaType(val label: String) {
+    IMAGE("Image"),
+    VIDEO("Video");
+
+    companion object {
+        fun fromString(value: String?): MediaType {
+            return entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: IMAGE
+        }
+    }
+}
+
+data class MediaAttachment(
+    val id: Long = 0,
+    val notificationId: Long? = null,
+    val mediaType: MediaType = MediaType.IMAGE,
+    val mimeType: String = "image/jpeg",
+    val filePath: String,
+    val sha256: String,
+    val sizeBytes: Long = 0L,
+    val displayName: String? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val durationMs: Long? = null,
+    val sourceExtra: String = "UNKNOWN",
+    val capturedAt: Long = System.currentTimeMillis()
+)
+
 data class NotificationItem(
     val id: Long = 0,
     val packageName: String,
@@ -59,7 +86,8 @@ data class NotificationItem(
     val fingerprint: String,
     val retentionType: RecordingPolicy = RecordingPolicy.TEMPORARY,
     val expiresAt: Long? = null,
-    val isOngoing: Boolean = false
+    val isOngoing: Boolean = false,
+    val attachments: List<MediaAttachment> = emptyList()
 )
 
 data class AppPolicy(

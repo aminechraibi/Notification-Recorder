@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2027-01-01
+
+### Added
+- Immediate media attachment capture saving accessible image and video files (`EXTRA_PICTURE`, `EXTRA_PICTURE_ICON`, `MessagingStyle` `dataUri`, `EXTRA_HISTORIC_MESSAGES`, and media URI extras) into app-private `.nomedia` storage with SHA-256 deduplication and size caps.
+- Room database `v3` (`MIGRATION_2_3`) adding `notification_attachments` metadata table with `ON DELETE SET NULL` foreign key so captured media files remain preserved even if the original notification is deleted, plus composite indexes for fast queries.
+- Infinite Room Paging 3 (`PagingSource`) pagination across Timeline, App Detail notifications, and Chat threads with lazy date headers and loading/retry footers.
+- Memory-bounded LRU thumbnail cache decoding downsampled images and video frames asynchronously off the main thread, plus compact bubble thumbnails and an in-app viewer dialog with `FileProvider` Open/Share actions.
+
+### Fixed
+- Excluded screenshot-generated notifications strictly from Android/System UI and OEM screenshot utilities (before extracting or saving any media), while preserving genuine media notifications (including shared screenshots) from messaging and other apps.
+
 ## [1.2.0] - 2026-12-23
 
 ### Added

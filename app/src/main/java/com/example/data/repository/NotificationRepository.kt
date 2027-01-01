@@ -1,5 +1,9 @@
 package com.example.data.repository
 
+import androidx.paging.Pager
+import androidx.paging.PagingConfig
+import androidx.paging.PagingData
+import androidx.paging.map
 import com.example.data.local.AppDatabase
 import com.example.data.local.entity.AppPolicyEntity
 import com.example.data.local.entity.CaptureGapEntity
@@ -9,6 +13,7 @@ import com.example.domain.model.AppPolicy
 import com.example.domain.model.CaptureGap
 import com.example.domain.model.ChatPolicy
 import com.example.domain.model.NotificationItem
+import com.example.domain.model.NotificationType
 import com.example.domain.model.RecordingPolicy
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -26,16 +31,23 @@ import kotlinx.coroutines.flow.first
 class NotificationRepository(private val database: AppDatabase) {
 
     private val notificationDao = database.notificationDao()
+    private val attachmentDao = database.attachmentDao()
     private val policyDao = database.policyDao()
     private val captureGapDao = database.captureGapDao()
     private val exclusionRuleDao = database.exclusionRuleDao()
 
-    val allNotifications: Flow<List<NotificationItem>> = notificationDao.getAllNotifications()
+    val allNotifications: Flow<List<NotificationItem>> = notificationDao.getAllNotificationsWithAttachments()
         .map { list -> list.map { it.toDomain() } }
 
     val recordedPackages: Flow<List<String>> = notificationDao.getRecordedPackages()
 
+    val distinctSenders: Flow<List<String>> = notificationDao.observeDistinctSenders()
+
     val notificationCount: Flow<Int> = notificationDao.observeNotificationCount()
+
+    val attachmentCount: Flow<Int> = attachmentDao.observeAttachmentCount()
+
+    val totalMediaSizeBytes: Flow<Long> = attachmentDao.observeTotalSizeBytes()
 
     val latestNotification: Flow<NotificationItem?> = notificationDao.observeLatestNotification()
         .map { it?.toDomain() }
@@ -53,6 +65,71 @@ class NotificationRepository(private val database: AppDatabase) {
         .map { list -> list.map { it.toDomain() } }
 
     val gapCount: Flow<Int> = captureGapDao.observeGapCount()
+
+    fun getPagedNotifications(
+        query: String = "",
+        type: NotificationType? = null,
+        packageName: String? = null,
+        conversationId: String? = null,
+        sender: String? = null,
+        minTimestamp: Long? = null,
+        maxTimestamp: Long? = null,
+        newestFirst: Boolean = true,
+        pageSize: Int = 30
+    ): Flow<PagingData<NotificationItem>> {
+        val cleanQuery = query.trim()
+        return Pager(
+            config = PagingConfig(
+                pageSize = pageSize,
+                initialLoadSize = pageSize + 10,
+                prefetchDistance = 10,
+                enablePlaceholders = false
+            ),
+            pagingSourceFactory = {
+                if (newestFirst) {
+                    notificationDao.getPagedNotificationsDesc(
+                        query = cleanQuery,
+                        type = type?.name,
+                        packageName = packageName,
+                        conversationId = conversationId,
+                        sender = sender,
+                        minTimestamp = minTimestamp,
+                        maxTimestamp = maxTimestamp
+                    )
+                } else {
+                    notificationDao.getPagedNotificationsAsc(
+                        query = cleanQuery,
+                        type = type?.name,
+                        packageName = packageName,
+                        conversationId = conversationId,
+                        sender = sender,
+                        minTimestamp = minTimestamp,
+                        maxTimestamp = maxTimestamp
+                    )
+                }
+            }
+        ).flow.map { pagingData -> pagingData.map { it.toDomain() } }
+    }
+
+    suspend fun getFilteredNotificationsOnce(
+        query: String = "",
+        type: NotificationType? = null,
+        packageName: String? = null,
+        conversationId: String? = null,
+        sender: String? = null,
+        minTimestamp: Long? = null,
+        maxTimestamp: Long? = null
+    ): List<NotificationItem> {
+        return notificationDao.getFilteredNotificationsOnce(
+            query = query.trim(),
+            type = type?.name,
+            packageName = packageName,
+            conversationId = conversationId,
+            sender = sender,
+            minTimestamp = minTimestamp,
+            maxTimestamp = maxTimestamp
+        ).map { it.toDomain() }
+    }
 
     fun searchNotifications(query: String): Flow<List<NotificationItem>> {
         val trimmed = query.trim()
@@ -78,7 +155,7 @@ class NotificationRepository(private val database: AppDatabase) {
     }
 
     suspend fun getAllNotificationsOnce(): List<NotificationItem> {
-        return notificationDao.getAllNotifications().first().map { it.toDomain() }
+        return notificationDao.getAllNotificationsWithAttachments().first().map { it.toDomain() }
     }
 
     suspend fun getAllAppPoliciesOnce(): List<AppPolicy> {

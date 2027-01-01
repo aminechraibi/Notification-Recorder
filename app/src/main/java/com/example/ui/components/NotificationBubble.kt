@@ -68,6 +68,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.domain.model.MediaAttachment
 import com.example.domain.model.NotificationItem
 import com.example.domain.model.NotificationType
 import java.text.SimpleDateFormat
@@ -119,6 +120,34 @@ fun groupNotificationsByDate(items: List<NotificationItem>): List<DateGroupedRow
         rows.add(DateGroupedRow.MessageRow(item))
     }
     return rows
+}
+
+/**
+ * Returns a stable yyyy-MM-dd key and display label ("Today", "Yesterday", "EEE, MMM d", or "MMM d, yyyy")
+ * for lazily rendering date separators in paginated [LazyColumn] feeds without materializing the full list.
+ */
+fun dateKeyAndLabel(timestamp: Long): Pair<String, String> {
+    val date = Date(timestamp)
+    val keyFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+    val dateKey = keyFmt.format(date)
+
+    val nowCal = Calendar.getInstance()
+    val currentYear = nowCal.get(Calendar.YEAR)
+    val todayKey = keyFmt.format(nowCal.time)
+    val yestCal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }
+    val yesterdayKey = keyFmt.format(yestCal.time)
+
+    val itemCal = Calendar.getInstance().apply { time = date }
+    val label = when (dateKey) {
+        todayKey -> "Today"
+        yesterdayKey -> "Yesterday"
+        else -> if (itemCal.get(Calendar.YEAR) == currentYear) {
+            SimpleDateFormat("EEE, MMM d", Locale.getDefault()).format(date)
+        } else {
+            SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(date)
+        }
+    }
+    return dateKey to label
 }
 
 @Composable
@@ -274,6 +303,7 @@ fun CompactNotificationBubble(
     val context = LocalContext.current
     var showDetailDialog by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
+    var previewAttachment by remember { mutableStateOf<MediaAttachment?>(null) }
 
     val timeFormat = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
     val formattedTime = remember(item.timestamp) { timeFormat.format(Date(item.timestamp)) }
@@ -288,6 +318,14 @@ fun CompactNotificationBubble(
         NotificationDetailDialog(
             item = item,
             onDismiss = { showDetailDialog = false }
+        )
+    }
+
+    previewAttachment?.let { attachment ->
+        MediaViewerDialog(
+            attachment = attachment,
+            context = context,
+            onDismiss = { previewAttachment = null }
         )
     }
 
@@ -412,6 +450,13 @@ fun CompactNotificationBubble(
                             linkColor = MaterialTheme.colorScheme.primary,
                             maxLines = 3,
                             overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    if (item.attachments.isNotEmpty()) {
+                        MediaAttachmentStrip(
+                            attachments = item.attachments,
+                            onAttachmentClick = { previewAttachment = it }
                         )
                     }
 

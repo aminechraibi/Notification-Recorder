@@ -54,12 +54,19 @@ class NotificationRecorderService : NotificationListenerService() {
         val db = AppDatabase.getInstance(applicationContext)
         preferencesRepository = PreferencesRepository(applicationContext)
         repository = NotificationRepository(db)
+        val mediaCaptureManager = com.example.data.media.MediaCaptureManager(
+            context = applicationContext,
+            attachmentDao = db.attachmentDao(),
+            logger = logger
+        )
         processor = NotificationProcessor(
             context = applicationContext,
             notificationDao = db.notificationDao(),
             policyDao = db.policyDao(),
             exclusionRuleDao = db.exclusionRuleDao(),
-            preferencesRepository = preferencesRepository
+            preferencesRepository = preferencesRepository,
+            attachmentDao = db.attachmentDao(),
+            mediaCaptureManager = mediaCaptureManager
         )
     }
 
@@ -121,6 +128,8 @@ class NotificationRecorderService : NotificationListenerService() {
         if (sbn == null) return
         // Never record our own notifications to avoid feedback loops
         if (sbn.packageName == packageName) return
+        // Ignore Android/System UI screenshot notifications immediately (including attached images)
+        if (com.example.domain.engine.ScreenshotExclusionFilter.isScreenshotNotification(sbn)) return
 
         serviceScope.launch {
             try {
@@ -148,6 +157,7 @@ class NotificationRecorderService : NotificationListenerService() {
             val active = activeNotifications ?: return
             for (sbn in active) {
                 if (sbn.packageName == packageName) continue
+                if (com.example.domain.engine.ScreenshotExclusionFilter.isScreenshotNotification(sbn)) continue
                 val parsed = processor.parseStatusBarNotification(sbn)
                 processor.processNotification(parsed)
             }

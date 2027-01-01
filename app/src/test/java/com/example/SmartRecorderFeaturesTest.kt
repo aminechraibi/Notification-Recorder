@@ -3,21 +3,31 @@ package com.example
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.paging.PagingSource
+import androidx.room.Room
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.backup.BackupManager
 import com.example.data.backup.BackupPayload
 import com.example.data.backup.BackupValidationResult
+import com.example.data.local.AppDatabase
+import com.example.data.local.entity.NotificationEntity
 import com.example.data.logging.DiagnosticsLogger
+import com.example.data.media.MediaCaptureManager
 import com.example.data.repository.ThemeMode
 import com.example.domain.engine.DeduplicationEngine
 import com.example.domain.engine.ExclusionRuleMatcher
 import com.example.domain.engine.NotificationProcessor
+import com.example.domain.engine.ScreenshotExclusionFilter
 import com.example.domain.model.AppPolicy
 import com.example.domain.model.ExclusionMatchType
 import com.example.domain.model.ExclusionRule
+import com.example.domain.model.MediaType
 import com.example.domain.model.NotificationItem
 import com.example.domain.model.NotificationType
 import com.example.domain.model.RecordingPolicy
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -27,6 +37,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.file.Files
 
@@ -195,7 +206,7 @@ class SmartRecorderFeaturesTest {
             context.packageManager.getPackageInfo(context.packageName, 0)
         }
         assertNotNull(pkgInfo.versionName)
-        assertEquals("1.2.0", pkgInfo.versionName)
+        assertEquals("1.3.0", pkgInfo.versionName)
     }
 
     @Test
@@ -380,5 +391,376 @@ class SmartRecorderFeaturesTest {
             listOf(newLater, dupChurn, dupNear, base)
         )
         assertEquals(listOf(4L, 1L), deduped.map { it.id })
+    }
+
+    @Test
+    fun `screenshot exclusion drops System UI and OEM screenshots but keeps real app media`() {
+        // System UI & OEM screenshot utilities -> excluded
+        assertTrue(
+            ScreenshotExclusionFilter.isScreenshotNotification(
+                packageName = "com.android.systemui",
+                channelId = "SCN",
+                tag = "screenshot",
+                title = "Screenshot saved",
+                text = "Tap to view your screenshot"
+            )
+        )
+        assertTrue(
+            ScreenshotExclusionFilter.isScreenshotNotification(
+                packageName = "com.samsung.android.app.smartcapture",
+                channelId = "smartcapture_channel",
+                tag = null,
+                title = "Captured screenshot",
+                text = ""
+            )
+        )
+        assertTrue(
+            ScreenshotExclusionFilter.isScreenshotNotification(
+                packageName = "com.android.systemui",
+                channelId = "general",
+                tag = null,
+                title = "Capture d'écran enregistrée",
+                text = ""
+            )
+        )
+        assertTrue(
+            ScreenshotExclusionFilter.isScreenshotNotification(
+                packageName = "com.miui.screenshot",
+                channelId = "other",
+                tag = null,
+                title = "Captura de pantalla guardada",
+                text = ""
+            )
+        )
+        // Non-screenshot System UI notification -> preserved
+        assertFalse(
+            ScreenshotExclusionFilter.isScreenshotNotification(
+                packageName = "com.android.systemui",
+                channelId = "BAT",
+                tag = "low_battery",
+                title = "Battery low",
+                text = "15% remaining"
+            )
+        )
+        // Genuine media notifications from messaging/email apps mentioning "screenshot" -> ALWAYS preserved
+        assertFalse(
+            ScreenshotExclusionFilter.isScreenshotNotification(
+                packageName = "com.whatsapp",
+                channelId = "screenshot",
+                tag = "screenshot",
+                title = "Alice",
+                text = "Screenshot saved! Here is a screenshot of the receipt."
+            )
+        )
+        assertFalse(
+            ScreenshotExclusionFilter.isScreenshotNotification(
+                packageName = "org.telegram.messenger",
+                channelId = "messages",
+                tag = null,
+                title = "Dev Team",
+                text = "Check out this captured screenshot"
+            )
+        )
+        assertFalse(
+            ScreenshotExclusionFilter.isScreenshotNotification(
+                packageName = "com.google.android.apps.messaging",
+                channelId = "default",
+                tag = null,
+                title = "Bob",
+                text = "Screenshot"
+            )
+        )
+    }
+
+    @Test
+    fun `media capture saves private files with nomedia deduplicates sha256 and enforces limits`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val tempDir = Files.createTempDirectory("media_capture_test").toFile()
+
+        try {
+            val nDao = db.notificationDao()
+            val aDao = db.attachmentDao()
+
+            val n1 = nDao.insertNotification(
+                NotificationEntity(
+                    packageName = "com.whatsapp",
+                    appName = "WhatsApp",
+                    notificationKey = "k1",
+                    timestamp = 1_000L,
+                    title = "Alice",
+                    text = "Photo 1",
+                    sender = "Alice",
+                    conversationId = "alice",
+                    conversationName = "Alice",
+                    type = NotificationType.MESSAGING.name,
+                    fingerprint = "fp1",
+                    retentionType = RecordingPolicy.PERMANENT.name
+                )
+            )
+            val n2 = nDao.insertNotification(
+                NotificationEntity(
+                    packageName = "com.whatsapp",
+                    appName = "WhatsApp",
+                    notificationKey = "k2",
+                    timestamp = 2_000L,
+                    title = "Bob",
+                    text = "Photo 2",
+                    sender = "Bob",
+                    conversationId = "bob",
+                    conversationName = "Bob",
+                    type = NotificationType.MESSAGING.name,
+                    fingerprint = "fp2",
+                    retentionType = RecordingPolicy.PERMANENT.name
+                )
+            )
+
+            val manager = MediaCaptureManager(
+                context = context,
+                attachmentDao = aDao,
+                logger = null,
+                baseDir = tempDir,
+                maxImageBytes = 64L,
+                maxVideoBytes = 128L
+            )
+
+            // .nomedia marker created to keep captured media out of gallery
+            assertTrue(File(tempDir, ".nomedia").exists())
+
+            val imageBytes = ByteArray(32) { (it + 1).toByte() }
+            val saved1 = manager.saveStreamInternal(
+                notificationId = n1,
+                inputStream = ByteArrayInputStream(imageBytes),
+                mediaType = MediaType.IMAGE,
+                mimeType = "image/jpeg",
+                maxBytes = 64L,
+                displayName = "receipt.jpg",
+                sourceExtra = "EXTRA_PICTURE",
+                capturedAt = 1_000L
+            )
+            assertNotNull(saved1)
+            assertTrue(File(saved1!!.filePath).exists())
+            assertEquals(32L, saved1.sizeBytes)
+
+            // Identical bytes saved for a second notification -> reuses exact same file on disk
+            val saved2 = manager.saveStreamInternal(
+                notificationId = n2,
+                inputStream = ByteArrayInputStream(imageBytes),
+                mediaType = MediaType.IMAGE,
+                mimeType = "image/jpeg",
+                maxBytes = 64L,
+                displayName = "receipt_copy.jpg",
+                sourceExtra = "MESSAGING_DATA_URI",
+                capturedAt = 2_000L
+            )
+            assertNotNull(saved2)
+            assertEquals(saved1.filePath, saved2!!.filePath)
+            assertEquals(saved1.sha256, saved2.sha256)
+
+            val imageFiles = File(tempDir, "images").listFiles { f -> f.isFile }?.toList().orEmpty()
+            assertEquals(1, imageFiles.size)
+
+            // Empty stream rejected
+            assertNull(
+                manager.saveStreamInternal(
+                    notificationId = n1,
+                    inputStream = ByteArrayInputStream(ByteArray(0)),
+                    mediaType = MediaType.IMAGE,
+                    mimeType = "image/jpeg",
+                    maxBytes = 64L
+                )
+            )
+
+            // Oversized stream rejected and no temp file left behind
+            val hugeBytes = ByteArray(100) { 0x42 }
+            assertNull(
+                manager.saveStreamInternal(
+                    notificationId = n1,
+                    inputStream = ByteArrayInputStream(hugeBytes),
+                    mediaType = MediaType.IMAGE,
+                    mimeType = "image/jpeg",
+                    maxBytes = 64L
+                )
+            )
+            val remainingPartFiles = File(tempDir, "images").listFiles { f -> f.name.endsWith(".part") }?.toList().orEmpty()
+            assertTrue(remainingPartFiles.isEmpty())
+
+            // Deleting parent notification preserves captured attachment metadata (ON DELETE SET NULL) & file
+            nDao.deleteById(n1)
+            val orphans = aDao.getPreservedOrphanAttachments()
+            assertEquals(1, orphans.size)
+            assertNull(orphans[0].notificationId)
+            assertEquals(saved1.filePath, orphans[0].filePath)
+            assertTrue(File(orphans[0].filePath).exists())
+        } finally {
+            db.close()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `room paging source loads bounded pages in descending order`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+
+        try {
+            val nDao = db.notificationDao()
+            val entities = (1..25).map { idx ->
+                NotificationEntity(
+                    packageName = "com.whatsapp",
+                    appName = "WhatsApp",
+                    notificationKey = "k_$idx",
+                    timestamp = 1_000L * idx,
+                    title = "Alice",
+                    text = "Message $idx",
+                    sender = "Alice",
+                    conversationId = "alice",
+                    conversationName = "Alice",
+                    type = NotificationType.MESSAGING.name,
+                    fingerprint = "fp_$idx",
+                    retentionType = RecordingPolicy.TEMPORARY.name
+                )
+            }
+            nDao.insertNotifications(entities)
+
+            val pagingSource = nDao.getPagedNotificationsDesc(
+                query = "",
+                type = null,
+                packageName = null,
+                conversationId = null,
+                sender = null,
+                minTimestamp = null,
+                maxTimestamp = null
+            )
+
+            val firstPage = pagingSource.load(
+                PagingSource.LoadParams.Refresh(
+                    key = null,
+                    loadSize = 10,
+                    placeholdersEnabled = false
+                )
+            )
+            assertTrue(firstPage is PagingSource.LoadResult.Page)
+            val page1 = firstPage as PagingSource.LoadResult.Page
+            assertEquals(10, page1.data.size)
+            assertEquals("Message 25", page1.data.first().notification.text)
+            assertEquals("Message 16", page1.data.last().notification.text)
+            assertNotNull(page1.nextKey)
+
+            val secondPage = pagingSource.load(
+                PagingSource.LoadParams.Append(
+                    key = page1.nextKey!!,
+                    loadSize = 10,
+                    placeholdersEnabled = false
+                )
+            )
+            assertTrue(secondPage is PagingSource.LoadResult.Page)
+            val page2 = secondPage as PagingSource.LoadResult.Page
+            assertEquals(10, page2.data.size)
+            assertEquals("Message 15", page2.data.first().notification.text)
+            assertEquals("Message 6", page2.data.last().notification.text)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `migration 2 to 3 preserves existing notifications and creates attachments table with indexes`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dbName = "migration_2_3_test.db"
+        val dbFile = context.getDatabasePath(dbName)
+        if (dbFile.exists()) dbFile.delete()
+
+        val callback = object : SupportSQLiteOpenHelper.Callback(2) {
+            override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `notifications` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `packageName` TEXT NOT NULL,
+                        `appName` TEXT NOT NULL,
+                        `notificationKey` TEXT NOT NULL,
+                        `timestamp` INTEGER NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `text` TEXT NOT NULL,
+                        `sender` TEXT,
+                        `conversationId` TEXT,
+                        `conversationName` TEXT,
+                        `type` TEXT NOT NULL,
+                        `isGroupSummary` INTEGER NOT NULL,
+                        `fingerprint` TEXT NOT NULL,
+                        `retentionType` TEXT NOT NULL,
+                        `expiresAt` INTEGER,
+                        `rawExtrasSummary` TEXT
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO notifications (
+                        packageName, appName, notificationKey, timestamp, title, text,
+                        sender, conversationId, conversationName, type, isGroupSummary,
+                        fingerprint, retentionType, expiresAt, rawExtrasSummary
+                    ) VALUES (
+                        'com.whatsapp', 'WhatsApp', 'k_old', 1700000000000, 'Alice', 'Legacy msg',
+                        'Alice', 'alice', 'Alice', 'MESSAGING', 0,
+                        'fp_old', 'PERMANENT', NULL, NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+
+            override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+        }
+
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbName)
+                .callback(callback)
+                .build()
+        )
+        try {
+            val sqlDb = helper.writableDatabase
+            AppDatabase.MIGRATION_2_3.migrate(sqlDb)
+
+            // Existing row is completely intact
+            sqlDb.query("SELECT text FROM notifications WHERE fingerprint = 'fp_old'").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("Legacy msg", cursor.getString(0))
+            }
+
+            // New table accepts attachment rows referencing existing notifications
+            sqlDb.execSQL(
+                """
+                INSERT INTO notification_attachments (
+                    notificationId, mediaType, mimeType, filePath, sha256,
+                    sizeBytes, displayName, width, height, durationMs, sourceExtra, capturedAt
+                ) VALUES (
+                    1, 'IMAGE', 'image/jpeg', '/tmp/a.jpg', 'deadbeef',
+                    1024, 'a.jpg', 100, 100, NULL, 'EXTRA_PICTURE', 1700000000000
+                )
+                """.trimIndent()
+            )
+            sqlDb.query("SELECT COUNT(*) FROM notification_attachments").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(1, cursor.getInt(0))
+            }
+
+            // Verify FK ON DELETE SET NULL works cleanly after migration
+            sqlDb.setForeignKeyConstraintsEnabled(true)
+            sqlDb.execSQL("DELETE FROM notifications WHERE id = 1")
+            sqlDb.query("SELECT notificationId, filePath FROM notification_attachments").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertTrue(cursor.isNull(0))
+                assertEquals("/tmp/a.jpg", cursor.getString(1))
+            }
+        } finally {
+            helper.close()
+            dbFile.delete()
+        }
     }
 }

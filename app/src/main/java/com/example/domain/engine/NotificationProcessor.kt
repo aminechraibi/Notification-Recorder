@@ -6,12 +6,16 @@ import android.content.Context
 import android.os.Build
 import android.os.Bundle
 import android.service.notification.StatusBarNotification
+import com.example.data.local.dao.AttachmentDao
 import com.example.data.local.dao.ExclusionRuleDao
 import com.example.data.local.dao.NotificationDao
 import com.example.data.local.dao.PolicyDao
 import com.example.data.local.entity.NotificationEntity
+import com.example.data.media.MediaCandidate
+import com.example.data.media.MediaCaptureManager
 import com.example.data.repository.PreferencesRepository
 import com.example.domain.model.ExclusionRule
+import com.example.domain.model.MediaAttachment
 import com.example.domain.model.NotificationItem
 import com.example.domain.model.NotificationType
 import com.example.domain.model.RecordingPolicy
@@ -28,7 +32,9 @@ class NotificationProcessor(
     private val exclusionRuleDao: ExclusionRuleDao,
     private val preferencesRepository: PreferencesRepository,
     val deduplicationEngine: DeduplicationEngine = DeduplicationEngine(),
-    val progressTracker: ProgressTracker = ProgressTracker()
+    val progressTracker: ProgressTracker = ProgressTracker(),
+    private val attachmentDao: AttachmentDao? = null,
+    private val mediaCaptureManager: MediaCaptureManager? = null
 ) {
 
     data class ExtractedMessage(
@@ -53,7 +59,10 @@ class NotificationProcessor(
         val progressMax: Int = 0,
         val isIndeterminate: Boolean = false,
         val rawMessages: List<String> = emptyList(),
-        val structuredMessages: List<ExtractedMessage> = emptyList()
+        val structuredMessages: List<ExtractedMessage> = emptyList(),
+        val channelId: String? = null,
+        val tag: String? = null,
+        val mediaCandidates: List<MediaCandidate> = emptyList()
     )
 
     companion object {
@@ -232,6 +241,13 @@ class NotificationProcessor(
             sbn.postTime
         }
 
+        val channelId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            notification?.channelId
+        } else {
+            null
+        }
+        val mediaCandidates = MediaCaptureManager.extractCandidates(notification)
+
         return ParsedNotification(
             packageName = packageName,
             appName = appName,
@@ -248,7 +264,10 @@ class NotificationProcessor(
             progressMax = progressMax,
             isIndeterminate = isIndeterminate,
             rawMessages = rawMessages,
-            structuredMessages = structuredMessages
+            structuredMessages = structuredMessages,
+            channelId = channelId,
+            tag = sbn.tag,
+            mediaCandidates = mediaCandidates
         )
     }
 
@@ -257,15 +276,28 @@ class NotificationProcessor(
      * progress deduplication, policy resolution, update-churn deduplication, and Room storage.
      */
     suspend fun processNotification(parsed: ParsedNotification): List<NotificationItem> {
+        // -1. Completely ignore screenshot-generated notifications from Android/System UI
+        if (ScreenshotExclusionFilter.isScreenshotNotification(
+                packageName = parsed.packageName,
+                channelId = parsed.channelId,
+                tag = parsed.tag,
+                title = parsed.title,
+                text = parsed.text
+            )
+        ) {
+            return emptyList()
+        }
+
         // 0. Smart filtering: drop group summary placeholders & "3 messages from 2 chats" noise
         val hasStructured = parsed.structuredMessages.isNotEmpty() || parsed.rawMessages.isNotEmpty()
+        val hasMedia = parsed.mediaCandidates.isNotEmpty()
         if (parsed.isGroupSummary && (!hasStructured || isSummaryText(parsed.text, parsed.title, parsed.appName))) {
             return emptyList()
         }
-        if (!hasStructured && isSummaryText(parsed.text, parsed.title, parsed.appName)) {
+        if (!hasStructured && !hasMedia && isSummaryText(parsed.text, parsed.title, parsed.appName)) {
             return emptyList()
         }
-        if (!hasStructured && normalizeText(parsed.text).isEmpty() &&
+        if (!hasStructured && !hasMedia && normalizeText(parsed.text).isEmpty() &&
             (normalizeText(parsed.title).isEmpty() || normalizeText(parsed.title).equals(normalizeText(parsed.appName), ignoreCase = true))
         ) {
             return emptyList()
@@ -345,11 +377,13 @@ class NotificationProcessor(
                 ?: parsed.conversationName
                 ?: parsed.title
 
-            val finalText = if (type == NotificationType.PROGRESS && candidate.text.isBlank()) {
-                val timeStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(msgTimestamp))
-                "Operation started at $timeStr"
-            } else {
-                candidate.text
+            val finalText = when {
+                type == NotificationType.PROGRESS && candidate.text.isBlank() -> {
+                    val timeStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(msgTimestamp))
+                    "Operation started at $timeStr"
+                }
+                candidate.text.isBlank() && hasMedia -> "📎 Media attachment"
+                else -> candidate.text
             }
 
             if (finalTitle.isBlank() && finalText.isBlank()) {
@@ -412,6 +446,10 @@ class NotificationProcessor(
             if (existing != null) {
                 deduplicationEngine.registerFingerprint(fingerprint, msgTimestamp)
                 deduplicationEngine.recordContentSignature(parsed.packageName, parsed.conversationId, msgSender, finalTitle, finalText, msgTimestamp)
+                // If an updated notification carries newly accessible media, capture & attach it without duplicating the notification row
+                if (hasMedia && mediaCaptureManager != null) {
+                    mediaCaptureManager.captureAndSaveAttachments(existing.id, parsed.mediaCandidates, msgTimestamp)
+                }
                 return@forEach
             }
 
@@ -427,14 +465,17 @@ class NotificationProcessor(
                 }
                 val normText = DeduplicationEngine.normalizeForDedup(finalText)
                 val normSenderOrTitle = DeduplicationEngine.normalizeForDedup(msgSender ?: finalTitle)
-                val dbNearMatch = recentInDb.any { row ->
+                val dbNearMatch = recentInDb.firstOrNull { row ->
                     DeduplicationEngine.normalizeForDedup(row.text) == normText &&
                         DeduplicationEngine.normalizeForDedup(row.sender ?: row.title) == normSenderOrTitle &&
                         kotlin.math.abs(row.timestamp - msgTimestamp) <= DeduplicationEngine.DEFAULT_NEAR_DUPLICATE_WINDOW_MS
                 }
-                if (dbNearMatch) {
+                if (dbNearMatch != null) {
                     deduplicationEngine.registerFingerprint(fingerprint, msgTimestamp)
                     deduplicationEngine.recordContentSignature(parsed.packageName, parsed.conversationId, msgSender, finalTitle, finalText, msgTimestamp)
+                    if (hasMedia && mediaCaptureManager != null) {
+                        mediaCaptureManager.captureAndSaveAttachments(dbNearMatch.id, parsed.mediaCandidates, msgTimestamp)
+                    }
                     return@forEach
                 }
             }
@@ -458,7 +499,15 @@ class NotificationProcessor(
 
             val entity = NotificationEntity.fromDomain(item)
             val newId = notificationDao.insertNotification(entity)
-            val insertedItem = item.copy(id = newId)
+
+            // Immediately extract and save attached image/video files into app-private storage
+            val capturedAttachments: List<MediaAttachment> = if (hasMedia && mediaCaptureManager != null) {
+                mediaCaptureManager.captureAndSaveAttachments(newId, parsed.mediaCandidates, msgTimestamp)
+            } else {
+                emptyList()
+            }
+
+            val insertedItem = item.copy(id = newId, attachments = capturedAttachments)
 
             deduplicationEngine.registerFingerprint(fingerprint, msgTimestamp)
             deduplicationEngine.recordContentSignature(parsed.packageName, parsed.conversationId, msgSender, finalTitle, finalText, msgTimestamp)

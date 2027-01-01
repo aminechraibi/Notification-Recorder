@@ -54,6 +54,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.example.domain.model.MediaAttachment
 import com.example.domain.model.NotificationItem
 import com.example.domain.model.NotificationType
 import com.example.domain.model.RecordingPolicy
@@ -83,6 +87,15 @@ fun NotificationDetailDialog(
 ) {
     val context = LocalContext.current
     val scrollState = rememberScrollState()
+    var previewAttachment by remember { mutableStateOf<MediaAttachment?>(null) }
+
+    previewAttachment?.let { attachment ->
+        MediaViewerDialog(
+            attachment = attachment,
+            context = context,
+            onDismiss = { previewAttachment = null }
+        )
+    }
 
     val dateFormat = remember { SimpleDateFormat("EEEE, MMMM d, yyyy • HH:mm:ss", Locale.getDefault()) }
     val formattedDate = remember(item.timestamp) { dateFormat.format(Date(item.timestamp)) }
@@ -261,6 +274,22 @@ fun NotificationDetailDialog(
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
+                    }
+                }
+
+                // Captured Media Attachments Section
+                if (item.attachments.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Captured Media (${item.attachments.size})",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        MediaAttachmentStrip(
+                            attachments = item.attachments,
+                            onAttachmentClick = { previewAttachment = it }
+                        )
                     }
                 }
 
