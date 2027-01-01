@@ -142,7 +142,8 @@ data class AppGroupItem(
     val chatCount: Int,
     val policy: RecordingPolicy,
     val retentionHours: Long,
-    val isFavorite: Boolean = false
+    val isFavorite: Boolean = false,
+    val latestTimestamp: Long = 0L
 )
 
 data class ConversationGroupItem(
@@ -192,30 +193,37 @@ fun AppsScreen(
     var appPolicyDialogTarget by remember { mutableStateOf<AppGroupItem?>(null) }
     var chatPolicyDialogTarget by remember { mutableStateOf<ConversationGroupItem?>(null) }
 
-    // Group notifications by App (Favorites pinned at the top)
+    // Group notifications by App (Favorites pinned at top, then newest activity first)
     val appGroups = remember(timelineState.notifications, allAppPolicies, defaultPolicy, defaultRetentionHours, favoriteApps) {
-        val appMap = mutableMapOf<String, Triple<String, Int, MutableSet<String>>>()
+        data class AppAcc(var appName: String, var count: Int, val chats: MutableSet<String>, var latestTs: Long)
+        val appMap = mutableMapOf<String, AppAcc>()
         timelineState.notifications.forEach { item ->
-            val cur = appMap[item.packageName] ?: Triple(item.appName, 0, mutableSetOf())
-            if (!item.conversationId.isNullOrBlank()) {
-                cur.third.add(item.conversationId)
+            val cur = appMap[item.packageName]
+            if (cur == null) {
+                val chats = mutableSetOf<String>()
+                if (!item.conversationId.isNullOrBlank()) chats.add(item.conversationId)
+                appMap[item.packageName] = AppAcc(item.appName, 1, chats, item.timestamp)
+            } else {
+                cur.count += 1
+                if (!item.conversationId.isNullOrBlank()) cur.chats.add(item.conversationId)
+                if (item.timestamp > cur.latestTs) cur.latestTs = item.timestamp
             }
-            appMap[item.packageName] = Triple(cur.first, cur.second + 1, cur.third)
         }
-        appMap.map { (pkg, triple) ->
+        appMap.map { (pkg, acc) ->
             val policyEntity = allAppPolicies.firstOrNull { it.packageName == pkg }
             AppGroupItem(
                 packageName = pkg,
-                appName = triple.first,
-                count = triple.second,
-                chatCount = triple.third.size,
+                appName = acc.appName,
+                count = acc.count,
+                chatCount = acc.chats.size,
                 policy = policyEntity?.policy ?: defaultPolicy,
                 retentionHours = policyEntity?.retentionDurationHours ?: defaultRetentionHours,
-                isFavorite = favoriteApps.contains(pkg)
+                isFavorite = favoriteApps.contains(pkg),
+                latestTimestamp = acc.latestTs
             )
         }.sortedWith(
             compareByDescending<AppGroupItem> { it.isFavorite }
-                .thenByDescending { it.count }
+                .thenByDescending { it.latestTimestamp }
                 .thenBy { it.appName.lowercase() }
         )
     }
@@ -512,8 +520,14 @@ fun AppsScreen(
                 )
             }
 
-            // Apps List
-            if (filteredAppGroups.isEmpty()) {
+            // Apps List (infinite Room Paging 3: pinned first, then newest activity on top)
+            val pagedAppsFlow = remember(searchQuery, filterOnlyFavorites, favoriteApps) {
+                viewModel.pagedApps(searchQuery, filterOnlyFavorites, favoriteApps)
+            }
+            val pagedAppsItems = pagedAppsFlow.collectAsLazyPagingItems()
+            val isAppsRefreshing = pagedAppsItems.loadState.refresh is LoadState.Loading
+
+            if (pagedAppsItems.itemCount == 0 && !isAppsRefreshing) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -582,6 +596,10 @@ fun AppsScreen(
                         }
                     }
                 }
+            } else if (pagedAppsItems.itemCount == 0 && isAppsRefreshing) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
+                }
             } else {
                 LazyColumn(
                     modifier = Modifier
@@ -590,7 +608,22 @@ fun AppsScreen(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    items(filteredAppGroups, key = { it.packageName }) { app ->
+                    items(
+                        count = pagedAppsItems.itemCount,
+                        key = pagedAppsItems.itemKey { it.packageName }
+                    ) { index ->
+                        val summary = pagedAppsItems[index] ?: return@items
+                        val policyEntity = allAppPolicies.firstOrNull { it.packageName == summary.packageName }
+                        val app = AppGroupItem(
+                            packageName = summary.packageName,
+                            appName = summary.appName,
+                            count = summary.messageCount,
+                            chatCount = summary.chatCount,
+                            policy = policyEntity?.policy ?: defaultPolicy,
+                            retentionHours = policyEntity?.retentionDurationHours ?: defaultRetentionHours,
+                            isFavorite = favoriteApps.contains(summary.packageName),
+                            latestTimestamp = summary.latestTimestamp
+                        )
                         val isSelected = selectedAppPackages.contains(app.packageName)
                         AppGroupCard(
                             app = app,
@@ -615,6 +648,36 @@ fun AppsScreen(
                                 Toast.makeText(context, "Cleared history for ${app.appName}", Toast.LENGTH_SHORT).show()
                             }
                         )
+                    }
+
+                    when (pagedAppsItems.loadState.append) {
+                        is LoadState.Loading -> {
+                            item(key = "apps_paging_loading") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 12.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                                }
+                            }
+                        }
+                        is LoadState.Error -> {
+                            item(key = "apps_paging_error") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    TextButton(onClick = { pagedAppsItems.retry() }) {
+                                        Text("Could not load more • Retry")
+                                    }
+                                }
+                            }
+                        }
+                        else -> Unit
                     }
                 }
             }
@@ -1100,6 +1163,10 @@ private fun AppDetailView(
 ) {
     val context = LocalContext.current
     BackHandler(onBack = onBack)
+
+    val allChatPolicies by viewModel.allChatPolicies.collectAsStateWithLifecycle()
+    val defaultPolicy by viewModel.defaultPolicy.collectAsStateWithLifecycle()
+    val defaultRetentionHours by viewModel.defaultRetentionHours.collectAsStateWithLifecycle()
 
     var detailTab by remember { mutableIntStateOf(if (conversations.isNotEmpty()) 1 else 0) } // 0: Notifications, 1: Chats
     var appSearchQuery by remember { mutableStateOf("") }
@@ -1626,31 +1693,78 @@ private fun AppDetailView(
                         }
                     }
 
-                    if (pagedAppItems.loadState.append is LoadState.Loading) {
-                        item(key = "app_paging_loading") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 12.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                    when (pagedAppItems.loadState.append) {
+                        is LoadState.Loading -> {
+                            item(key = "app_paging_loading") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 12.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                                }
                             }
                         }
+                        is LoadState.Error -> {
+                            item(key = "app_paging_error") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    TextButton(onClick = { pagedAppItems.retry() }) {
+                                        Text("Could not load more • Retry")
+                                    }
+                                }
+                            }
+                        }
+                        else -> Unit
                     }
                 }
             }
         } else {
-            // Chats List inside App
-            if (filteredConversations.isEmpty()) {
+            // Chats List inside App (infinite Room Paging 3, newest conversation on top by default)
+            val pagedChatsFlow = remember(packageName, appSearchQuery, isSortNewestFirst) {
+                viewModel.pagedAppConversations(packageName, appSearchQuery, isSortNewestFirst)
+            }
+            val pagedChatSummaries = pagedChatsFlow.collectAsLazyPagingItems()
+            val isChatsRefreshing = pagedChatSummaries.loadState.refresh is LoadState.Loading
+
+            if (pagedChatSummaries.itemCount == 0 && !isChatsRefreshing) {
                 EmptyStateView(message = "No chat threads recorded for $appName yet.")
+            } else if (pagedChatSummaries.itemCount == 0 && isChatsRefreshing) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
+                }
             } else {
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("app_chats_list"),
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(filteredConversations, key = { it.id }) { conv ->
+                    items(
+                        count = pagedChatSummaries.itemCount,
+                        key = pagedChatSummaries.itemKey { "${it.packageName}_${it.conversationId}" }
+                    ) { index ->
+                        val summary = pagedChatSummaries[index] ?: return@items
+                        val convKey = "${summary.packageName}_${summary.conversationId}"
+                        val chatPolicy = allChatPolicies.firstOrNull { it.id == convKey }
+                        val conv = ConversationGroupItem(
+                            id = convKey,
+                            packageName = summary.packageName,
+                            appName = summary.appName,
+                            conversationId = summary.conversationId,
+                            conversationName = summary.conversationName,
+                            count = summary.messageCount,
+                            latestMessage = summary.latestMessage,
+                            latestTimestamp = summary.latestTimestamp,
+                            policy = chatPolicy?.policy ?: defaultPolicy,
+                            retentionHours = chatPolicy?.retentionDurationHours ?: defaultRetentionHours
+                        )
                         val isConvSelected = selectedConversationIds.contains(conv.id)
                         ConversationCard(
                             item = conv,
@@ -1670,6 +1784,36 @@ private fun AppDetailView(
                                 Toast.makeText(context, "Cleared history for ${conv.conversationName}", Toast.LENGTH_SHORT).show()
                             }
                         )
+                    }
+
+                    when (pagedChatSummaries.loadState.append) {
+                        is LoadState.Loading -> {
+                            item(key = "app_chats_paging_loading") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 12.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                                }
+                            }
+                        }
+                        is LoadState.Error -> {
+                            item(key = "app_chats_paging_error") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    TextButton(onClick = { pagedChatSummaries.retry() }) {
+                                        Text("Could not load more • Retry")
+                                    }
+                                }
+                            }
+                        }
+                        else -> Unit
                     }
                 }
             }
@@ -1750,7 +1894,7 @@ private fun ChatThreadDetailView(
     var chatSearchQuery by remember { mutableStateOf("") }
     var showChatTools by rememberSaveable { mutableStateOf(false) }
     var excludeDialogTarget by remember { mutableStateOf<NotificationItem?>(null) }
-    var isSortNewestFirst by remember { mutableStateOf(false) } // Default false -> oldest first for natural chat reading!
+    var isSortNewestFirst by remember { mutableStateOf(true) } // Default true -> newest on top everywhere
     var isMultiSelectMode by remember { mutableStateOf(false) }
     val selectedIds = remember { mutableStateListOf<Long>() }
     var showDeleteChatDialog by remember { mutableStateOf(false) }
@@ -2116,17 +2260,34 @@ private fun ChatThreadDetailView(
                         }
                     }
 
-                    if (pagedChatItems.loadState.append is LoadState.Loading) {
-                        item(key = "chat_paging_loading") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 12.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                    when (pagedChatItems.loadState.append) {
+                        is LoadState.Loading -> {
+                            item(key = "chat_paging_loading") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 12.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                                }
                             }
                         }
+                        is LoadState.Error -> {
+                            item(key = "chat_paging_error") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    TextButton(onClick = { pagedChatItems.retry() }) {
+                                        Text("Could not load more • Retry")
+                                    }
+                                }
+                            }
+                        }
+                        else -> Unit
                     }
                 }
             }

@@ -14,6 +14,8 @@ import com.example.data.backup.BackupManager
 import com.example.data.backup.BackupPayload
 import com.example.data.backup.BackupValidationResult
 import com.example.data.local.AppDatabase
+import com.example.data.local.dao.AppGroupSummary
+import com.example.data.local.dao.ConversationGroupSummary
 import com.example.data.logging.DiagnosticLogEntry
 import com.example.data.logging.DiagnosticsLogger
 import com.example.data.repository.NotificationRepository
@@ -268,7 +270,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         packageName: String,
         conversationId: String,
         query: String,
-        newestFirst: Boolean
+        newestFirst: Boolean = true
     ): Flow<PagingData<NotificationItem>> {
         return repository.getPagedNotifications(
             query = query,
@@ -279,6 +281,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         ).map { pagingData ->
             pagingData.filter { !NotificationProcessor.isRedundantSummaryOrEmpty(it) }
         }
+    }
+
+    fun pagedApps(
+        query: String,
+        onlyFavorites: Boolean,
+        favoritePackages: Set<String>
+    ): Flow<PagingData<AppGroupSummary>> {
+        return repository.getPagedApps(
+            query = query,
+            onlyFavorites = onlyFavorites,
+            favoritePackages = favoritePackages,
+            pageSize = 30
+        )
+    }
+
+    fun pagedAppConversations(
+        packageName: String,
+        query: String,
+        newestFirst: Boolean = true
+    ): Flow<PagingData<ConversationGroupSummary>> {
+        return repository.getPagedConversationsForApp(
+            packageName = packageName,
+            query = query,
+            newestFirst = newestFirst,
+            pageSize = 30
+        )
     }
 
     private fun dateRangeFor(dateFilter: DateFilter): Pair<Long?, Long?> {

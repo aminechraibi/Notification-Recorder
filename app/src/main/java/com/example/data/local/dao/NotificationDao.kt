@@ -183,4 +183,131 @@ interface NotificationDao {
 
     @Query("DELETE FROM notifications WHERE expiresAt IS NOT NULL AND expiresAt <= :currentTime")
     suspend fun deleteExpired(currentTime: Long): Int
+
+    @Query("""
+        SELECT
+            n.packageName AS packageName,
+            MAX(n.appName) AS appName,
+            COUNT(*) AS messageCount,
+            COUNT(DISTINCT CASE WHEN n.conversationId IS NOT NULL AND TRIM(n.conversationId) != '' THEN n.conversationId END) AS chatCount,
+            MAX(n.timestamp) AS latestTimestamp
+        FROM notifications n
+        WHERE TRIM(COALESCE(n.text, '')) != ''
+          AND (:query = '' OR n.appName LIKE '%' || :query || '%' OR n.packageName LIKE '%' || :query || '%')
+          AND (:onlyFavorites = 0 OR n.packageName IN (:favoritePackages))
+        GROUP BY n.packageName
+        ORDER BY
+            CASE WHEN n.packageName IN (:favoritePackages) THEN 1 ELSE 0 END DESC,
+            MAX(n.timestamp) DESC,
+            LOWER(MAX(n.appName)) ASC
+    """)
+    fun getPagedApps(
+        query: String,
+        onlyFavorites: Boolean,
+        favoritePackages: List<String>
+    ): PagingSource<Int, AppGroupSummary>
+
+    @Query("""
+        SELECT
+            n.packageName AS packageName,
+            n.appName AS appName,
+            n.conversationId AS conversationId,
+            COALESCE(NULLIF(TRIM(n.conversationName), ''), NULLIF(TRIM(n.sender), ''), n.title) AS conversationName,
+            agg.messageCount AS messageCount,
+            n.text AS latestMessage,
+            n.timestamp AS latestTimestamp
+        FROM notifications n
+        INNER JOIN (
+            SELECT
+                packageName,
+                conversationId,
+                COUNT(*) AS messageCount,
+                MAX(timestamp) AS maxTs
+            FROM notifications
+            WHERE packageName = :packageName
+              AND conversationId IS NOT NULL
+              AND TRIM(conversationId) != ''
+              AND TRIM(COALESCE(text, '')) != ''
+            GROUP BY packageName, conversationId
+        ) agg ON n.packageName = agg.packageName
+             AND n.conversationId = agg.conversationId
+             AND n.timestamp = agg.maxTs
+        WHERE n.id = (
+            SELECT MAX(n2.id) FROM notifications n2
+            WHERE n2.packageName = n.packageName
+              AND n2.conversationId = n.conversationId
+              AND n2.timestamp = agg.maxTs
+              AND TRIM(COALESCE(n2.text, '')) != ''
+        )
+          AND (:query = '' OR COALESCE(n.conversationName, '') LIKE '%' || :query || '%'
+            OR COALESCE(n.sender, '') LIKE '%' || :query || '%'
+            OR n.title LIKE '%' || :query || '%'
+            OR n.text LIKE '%' || :query || '%')
+        ORDER BY n.timestamp DESC, n.id DESC
+    """)
+    fun getPagedConversationsForAppDesc(
+        packageName: String,
+        query: String
+    ): PagingSource<Int, ConversationGroupSummary>
+
+    @Query("""
+        SELECT
+            n.packageName AS packageName,
+            n.appName AS appName,
+            n.conversationId AS conversationId,
+            COALESCE(NULLIF(TRIM(n.conversationName), ''), NULLIF(TRIM(n.sender), ''), n.title) AS conversationName,
+            agg.messageCount AS messageCount,
+            n.text AS latestMessage,
+            n.timestamp AS latestTimestamp
+        FROM notifications n
+        INNER JOIN (
+            SELECT
+                packageName,
+                conversationId,
+                COUNT(*) AS messageCount,
+                MAX(timestamp) AS maxTs
+            FROM notifications
+            WHERE packageName = :packageName
+              AND conversationId IS NOT NULL
+              AND TRIM(conversationId) != ''
+              AND TRIM(COALESCE(text, '')) != ''
+            GROUP BY packageName, conversationId
+        ) agg ON n.packageName = agg.packageName
+             AND n.conversationId = agg.conversationId
+             AND n.timestamp = agg.maxTs
+        WHERE n.id = (
+            SELECT MAX(n2.id) FROM notifications n2
+            WHERE n2.packageName = n.packageName
+              AND n2.conversationId = n.conversationId
+              AND n2.timestamp = agg.maxTs
+              AND TRIM(COALESCE(n2.text, '')) != ''
+        )
+          AND (:query = '' OR COALESCE(n.conversationName, '') LIKE '%' || :query || '%'
+            OR COALESCE(n.sender, '') LIKE '%' || :query || '%'
+            OR n.title LIKE '%' || :query || '%'
+            OR n.text LIKE '%' || :query || '%')
+        ORDER BY n.timestamp ASC, n.id ASC
+    """)
+    fun getPagedConversationsForAppAsc(
+        packageName: String,
+        query: String
+    ): PagingSource<Int, ConversationGroupSummary>
 }
+
+data class AppGroupSummary(
+    val packageName: String,
+    val appName: String,
+    val messageCount: Int,
+    val chatCount: Int,
+    val latestTimestamp: Long
+)
+
+data class ConversationGroupSummary(
+    val packageName: String,
+    val appName: String,
+    val conversationId: String,
+    val conversationName: String,
+    val messageCount: Int,
+    val latestMessage: String,
+    val latestTimestamp: Long
+)

@@ -206,7 +206,7 @@ class SmartRecorderFeaturesTest {
             context.packageManager.getPackageInfo(context.packageName, 0)
         }
         assertNotNull(pkgInfo.versionName)
-        assertEquals("1.3.0", pkgInfo.versionName)
+        assertEquals("1.4.0", pkgInfo.versionName)
     }
 
     @Test
@@ -761,6 +761,149 @@ class SmartRecorderFeaturesTest {
         } finally {
             helper.close()
             dbFile.delete()
+        }
+    }
+
+    @Test
+    fun `room paging apps and conversations default to newest on top with pinned apps first`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+
+        try {
+            val nDao = db.notificationDao()
+            nDao.insertNotifications(
+                listOf(
+                    // Older app but higher count (3 msgs)
+                    NotificationEntity(
+                        packageName = "com.old.chat",
+                        appName = "Old Chat",
+                        notificationKey = "o1",
+                        timestamp = 1_000L,
+                        title = "Old",
+                        text = "Msg 1",
+                        sender = "Old",
+                        conversationId = "c_old",
+                        conversationName = "Old Thread",
+                        type = NotificationType.MESSAGING.name,
+                        fingerprint = "fp_o1",
+                        retentionType = RecordingPolicy.TEMPORARY.name
+                    ),
+                    NotificationEntity(
+                        packageName = "com.old.chat",
+                        appName = "Old Chat",
+                        notificationKey = "o2",
+                        timestamp = 2_000L,
+                        title = "Old",
+                        text = "Msg 2",
+                        sender = "Old",
+                        conversationId = "c_old",
+                        conversationName = "Old Thread",
+                        type = NotificationType.MESSAGING.name,
+                        fingerprint = "fp_o2",
+                        retentionType = RecordingPolicy.TEMPORARY.name
+                    ),
+                    // Newest app (1 msg)
+                    NotificationEntity(
+                        packageName = "com.new.chat",
+                        appName = "New Chat",
+                        notificationKey = "n1",
+                        timestamp = 9_000L,
+                        title = "Alice",
+                        text = "Latest hi",
+                        sender = "Alice",
+                        conversationId = "c_alice",
+                        conversationName = "Alice",
+                        type = NotificationType.MESSAGING.name,
+                        fingerprint = "fp_n1",
+                        retentionType = RecordingPolicy.TEMPORARY.name
+                    ),
+                    // Pinned app (middle timestamp) with 2 conversations
+                    NotificationEntity(
+                        packageName = "com.pinned.app",
+                        appName = "Pinned App",
+                        notificationKey = "p1",
+                        timestamp = 3_000L,
+                        title = "Bob",
+                        text = "Older bob",
+                        sender = "Bob",
+                        conversationId = "c_bob",
+                        conversationName = "Bob",
+                        type = NotificationType.MESSAGING.name,
+                        fingerprint = "fp_p1",
+                        retentionType = RecordingPolicy.TEMPORARY.name
+                    ),
+                    NotificationEntity(
+                        packageName = "com.pinned.app",
+                        appName = "Pinned App",
+                        notificationKey = "p2",
+                        timestamp = 5_000L,
+                        title = "Carol",
+                        text = "First carol",
+                        sender = "Carol",
+                        conversationId = "c_carol",
+                        conversationName = "Carol",
+                        type = NotificationType.MESSAGING.name,
+                        fingerprint = "fp_p2",
+                        retentionType = RecordingPolicy.TEMPORARY.name
+                    ),
+                    NotificationEntity(
+                        packageName = "com.pinned.app",
+                        appName = "Pinned App",
+                        notificationKey = "p3",
+                        timestamp = 6_000L,
+                        title = "Carol",
+                        text = "Newest carol",
+                        sender = "Carol",
+                        conversationId = "c_carol",
+                        conversationName = "Carol",
+                        type = NotificationType.MESSAGING.name,
+                        fingerprint = "fp_p3",
+                        retentionType = RecordingPolicy.TEMPORARY.name
+                    )
+                )
+            )
+
+            // 1. Paged Apps: pinned app first, then newest activity (New Chat @ 9000 before Old Chat @ 2000)
+            val appsPage = nDao.getPagedApps(
+                query = "",
+                onlyFavorites = false,
+                favoritePackages = listOf("com.pinned.app")
+            ).load(
+                PagingSource.LoadParams.Refresh(key = null, loadSize = 10, placeholdersEnabled = false)
+            ) as PagingSource.LoadResult.Page
+
+            assertEquals(
+                listOf("com.pinned.app", "com.new.chat", "com.old.chat"),
+                appsPage.data.map { it.packageName }
+            )
+            assertEquals(2, appsPage.data.first().chatCount)
+            assertEquals(3, appsPage.data.first().messageCount)
+
+            // 2. Paged Conversations: newest conversation on top with accurate latest message & count
+            val convsPage = nDao.getPagedConversationsForAppDesc(
+                packageName = "com.pinned.app",
+                query = ""
+            ).load(
+                PagingSource.LoadParams.Refresh(key = null, loadSize = 10, placeholdersEnabled = false)
+            ) as PagingSource.LoadResult.Page
+
+            assertEquals(listOf("c_carol", "c_bob"), convsPage.data.map { it.conversationId })
+            assertEquals("Newest carol", convsPage.data.first().latestMessage)
+            assertEquals(2, convsPage.data.first().messageCount)
+
+            // 3. Ascending conversations toggle still works
+            val convsAscPage = nDao.getPagedConversationsForAppAsc(
+                packageName = "com.pinned.app",
+                query = ""
+            ).load(
+                PagingSource.LoadParams.Refresh(key = null, loadSize = 10, placeholdersEnabled = false)
+            ) as PagingSource.LoadResult.Page
+
+            assertEquals(listOf("c_bob", "c_carol"), convsAscPage.data.map { it.conversationId })
+        } finally {
+            db.close()
         }
     }
 }

@@ -5,6 +5,8 @@ import androidx.paging.PagingConfig
 import androidx.paging.PagingData
 import androidx.paging.map
 import com.example.data.local.AppDatabase
+import com.example.data.local.dao.AppGroupSummary
+import com.example.data.local.dao.ConversationGroupSummary
 import com.example.data.local.entity.AppPolicyEntity
 import com.example.data.local.entity.CaptureGapEntity
 import com.example.data.local.entity.ChatPolicyEntity
@@ -109,6 +111,61 @@ class NotificationRepository(private val database: AppDatabase) {
                 }
             }
         ).flow.map { pagingData -> pagingData.map { it.toDomain() } }
+    }
+
+    fun getPagedApps(
+        query: String = "",
+        onlyFavorites: Boolean = false,
+        favoritePackages: Set<String> = emptySet(),
+        pageSize: Int = 30
+    ): Flow<PagingData<AppGroupSummary>> {
+        val cleanQuery = query.trim()
+        val safeFavorites = favoritePackages.ifEmpty { setOf("__no_favorite__") }.toList()
+        return Pager(
+            config = PagingConfig(
+                pageSize = pageSize,
+                initialLoadSize = pageSize + 10,
+                prefetchDistance = 10,
+                enablePlaceholders = false
+            ),
+            pagingSourceFactory = {
+                notificationDao.getPagedApps(
+                    query = cleanQuery,
+                    onlyFavorites = onlyFavorites,
+                    favoritePackages = safeFavorites
+                )
+            }
+        ).flow
+    }
+
+    fun getPagedConversationsForApp(
+        packageName: String,
+        query: String = "",
+        newestFirst: Boolean = true,
+        pageSize: Int = 30
+    ): Flow<PagingData<ConversationGroupSummary>> {
+        val cleanQuery = query.trim()
+        return Pager(
+            config = PagingConfig(
+                pageSize = pageSize,
+                initialLoadSize = pageSize + 10,
+                prefetchDistance = 10,
+                enablePlaceholders = false
+            ),
+            pagingSourceFactory = {
+                if (newestFirst) {
+                    notificationDao.getPagedConversationsForAppDesc(
+                        packageName = packageName,
+                        query = cleanQuery
+                    )
+                } else {
+                    notificationDao.getPagedConversationsForAppAsc(
+                        packageName = packageName,
+                        query = cleanQuery
+                    )
+                }
+            }
+        ).flow
     }
 
     suspend fun getFilteredNotificationsOnce(

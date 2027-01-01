@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2027-01-01
+
+### Added
+- Room Paging 3 infinite scrolling for the top-level **Apps** list and **App Detail → Chats** tab (completing pagination across Home/Timeline, Apps, App Notifications, App Chats, and Chat threads) with loading and retry footers.
+
+### Changed
+- Standardized default sorting to **newest on top** across every list: Home/Timeline, Apps (pinned favorites first, then most recent activity), App Detail Notifications & Chats, and Chat threads.
+
 ## [1.3.0] - 2027-01-01
 
 ### Added
